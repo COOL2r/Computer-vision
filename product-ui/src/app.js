@@ -2,7 +2,7 @@ import { createApiClient } from "./api/client.js";
 
 const api = createApiClient();
 const byId = (id) => document.getElementById(id);
-const state = { file: null, capabilities: null, toastTimer: null };
+const state = { file: null, previewUrl: null, capabilities: null, toastTimer: null };
 
 const input = byId("videoInput");
 const dropzone = byId("dropzone");
@@ -28,6 +28,11 @@ function chooseFile(file) {
     return;
   }
   state.file = file;
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state.previewUrl = URL.createObjectURL(file);
+  const preview = byId("filePreview");
+  preview.src = state.previewUrl;
+  preview.load();
   byId("fileName").textContent = file.name;
   byId("fileMeta").textContent = `视频文件 · ${formatBytes(file.size)}`;
   dropzone.classList.add("hidden");
@@ -35,6 +40,11 @@ function chooseFile(file) {
 }
 
 function clearFile() {
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state.previewUrl = null;
+  byId("filePreview").pause();
+  byId("filePreview").removeAttribute("src");
+  byId("filePreview").load();
   state.file = null;
   input.value = "";
   byId("fileCard").classList.add("hidden");
@@ -65,6 +75,25 @@ function updateSummary() {
   byId("summaryFrames").textContent = `${frames} 帧抽样`;
   byId("summaryLang").textContent = language;
   byId("tokenValue").textContent = `${byId("maxTokens").value} tokens`;
+  const stageCount = ["stageQuality", "stageSr", "stageFace", "stageCaption"]
+    .filter((id) => byId(id).checked).length;
+  byId("summaryStages").textContent = `${stageCount} 个阶段`;
+}
+
+function syncFlowNodes() {
+  const nodes = [...document.querySelectorAll(".flow-node[data-stage]")];
+  const enabled = nodes.map((node) => byId(node.dataset.stage).checked);
+  const activeIndex = enabled.lastIndexOf(true);
+  nodes.forEach((node, index) => {
+    node.classList.toggle("enabled", enabled[index]);
+    node.classList.toggle("done", enabled[index] && index < activeIndex);
+    node.classList.toggle("active", enabled[index] && index === activeIndex);
+    node.setAttribute("aria-pressed", String(enabled[index]));
+  });
+  document.querySelectorAll(".flow-link").forEach((link, index) => {
+    link.classList.toggle("lit", enabled[index] && enabled[index + 1]);
+  });
+  updateSummary();
 }
 
 function applyPreset(value) {
@@ -73,6 +102,7 @@ function applyPreset(value) {
   byId("stageSr").checked = !captionOnly;
   byId("stageFace").checked = false;
   byId("stageCaption").checked = true;
+  syncFlowNodes();
   if (value === "paper") showToast("论文流程已展示在配置中；增强接口接入后才能提交");
 }
 
@@ -129,9 +159,28 @@ byId("languageSelect").addEventListener("change", updateSummary);
 byId("presetSelect").addEventListener("change", (event) => applyPreset(event.target.value));
 byId("resetStages").addEventListener("click", () => { byId("presetSelect").value = "caption"; applyPreset("caption"); showToast("已恢复描述基线配置"); });
 byId("runButton").addEventListener("click", submitJob);
+document.querySelectorAll(".flow-node[data-stage]").forEach((node) => {
+  node.addEventListener("click", () => {
+    const stage = byId(node.dataset.stage);
+    stage.checked = !stage.checked;
+    syncFlowNodes();
+    showToast(`${node.querySelector("small").textContent} 阶段已${stage.checked ? "启用" : "关闭"}`);
+  });
+});
+for (const id of ["stageQuality", "stageSr", "stageFace", "stageCaption"]) {
+  byId(id).addEventListener("change", syncFlowNodes);
+}
+byId("filePreview").parentElement.addEventListener("click", (event) => {
+  if (event.target.closest(".remove-file")) return;
+  const video = byId("filePreview");
+  if (!video.src) return;
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+});
 byId("dismissBanner").addEventListener("click", () => byId("previewBanner").remove());
 byId("helpButton").addEventListener("click", () => showToast("本地视频实验台 · API 契约见 product-ui/contracts/api-v1.md"));
 byId("viewJobs").addEventListener("click", () => showToast("任务记录将在任务 API 接入后启用"));
 
 updateSummary();
+syncFlowNodes();
 checkApi();
