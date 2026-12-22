@@ -94,4 +94,6 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [ ] P3 人脸增强分支（检测 / 对齐 / 复原 / 贴回）
 - [ ] P4 中文描述与系统集成
 
+独立产品界面预览与前后端 API 契约见 [product-ui/README.md](product-ui/README.md)。该界面当前不连接推理后端。
+
 详细阶段安排、评测指标、风险应对见 [docs/project_plan.md](docs/project_plan.md)。
