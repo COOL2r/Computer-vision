@@ -9,14 +9,22 @@ Communication Systems*, IEEE Access 2024（参考文献清单见 [docs/参考文
 
 ## 系统架构
 
+工程模块边界、帧数据契约、错误处理、资源管理和演进顺序见 [docs/architecture.md](docs/architecture.md)。下图是功能流程；其中多个模型阶段仍为待实现接口。
+
 ```
-原始视频帧
+输入视频
    │
    ▼
-[1 质量分类 QualityClassifier] ──► high / medium / low
+[配置校验 / 运行记录]
    │
    ▼
-[2 全局超分 SuperResolver]（Real-ESRGAN / RealViformer / ERBN，2×）
+[视频解码 / 帧元数据]
+   │
+   ▼
+[1 质量分类 QualityClassifier] ──► 标签与类别概率
+   │
+   ▼
+[2 全局超分 SuperResolver]
    │
    ├── 无脸 / 高质量帧（门控跳过）──────────────────┐
    │                                                │
@@ -24,7 +32,10 @@ Communication Systems*, IEEE Access 2024（参考文献清单见 [docs/参考文
         检测 → 5 点对齐 512×512 → CodeFormer/GFPGAN → 逆仿射+羽化贴回
                                                        │
                                                        ▼
-[4 视频描述 VideoCaptioner]（Qwen2-VL / S2VT）──► 文字描述 + 增强视频
+[4 抽帧与视频描述 VideoCaptioner] ──► 文字描述
+   │
+   ▼
+[视频写出 + 运行清单]
 ```
 
 ## 目录结构
@@ -56,6 +67,8 @@ low_quality_video_system/
 
 ## 快速开始
 
+本机部署与环境预检步骤见 [docs/deployment.md](docs/deployment.md)。
+
 ```bash
 pip install -r requirements.txt
 # 另需系统安装 ffmpeg（带 libx265）
@@ -65,12 +78,18 @@ python scripts/simulate_degradation.py --input demo.mp4 --out_dir outputs/degrad
 
 # 2) 运行完整管线（需先实现各阶段 TODO）
 python scripts/run_pipeline.py --input outputs/degraded/demo_LD.mp4 --output outputs/demo_LD_enhanced.mp4
+
+# 仅运行 Qwen2-VL 描述基线（首次运行会下载模型）
+python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baseline.yaml
 ```
 
 ## 当前状态
 
 - [x] 目录骨架、配置、退化模拟、视频 I/O
-- [ ] P1 描述基线（S2VT / Qwen2-VL）
+- [x] 初步工程化：配置校验、视频写入校验、运行清单与阶段耗时记录
+- [x] P1 Qwen2-VL 描述基线接口与均匀抽帧
+- [x] 本机部署说明、描述依赖清单与环境预检脚本
+- [ ] S2VT 论文基线与指标评测脚本
 - [ ] P2 质量分类网络 + 全局超分接入
 - [ ] P3 人脸增强分支（检测 / 对齐 / 复原 / 贴回）
 - [ ] P4 中文描述与系统集成

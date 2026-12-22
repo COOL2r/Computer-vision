@@ -8,16 +8,93 @@ Methods (config: caption.method):
 """
 from __future__ import annotations
 
+import numpy as np
+
 
 class VideoCaptioner:
     def __init__(self, method="qwen2vl", model_name=None, device="cuda",
-                 max_new_tokens=64, language="zh"):
+                 max_new_tokens=64, language="zh", max_frames=16):
         self.method = method
-        self.model_name = model_name
+        self.model_name = model_name or "Qwen/Qwen2-VL-2B-Instruct"
         self.device = device
         self.max_new_tokens = max_new_tokens
         self.language = language
-        # TODO(P4): load the chosen captioner (S2VT checkpoint or HF model).
+        self.max_frames = max_frames
+        self.model = None
+        self.processor = None
+        if self.method == "qwen2vl":
+            self._load_qwen2vl()
+        else:
+            raise ValueError(
+                f"Caption method '{self.method}' is not implemented; currently supported: qwen2vl."
+            )
+
+    def _load_qwen2vl(self):
+        try:
+            import torch
+            from transformers import Qwen2VLForConditionalGeneration, AutoProcessor
+        except ImportError as exc:
+            raise RuntimeError(
+                "Qwen2-VL captioning requires torch and transformers. "
+                "Install the dependencies from requirements.txt."
+            ) from exc
+
+        self.model = Qwen2VLForConditionalGeneration.from_pretrained(
+            self.model_name,
+            torch_dtype="auto",
+        ).to(self.device)
+        self.model.eval()
+        self.processor = AutoProcessor.from_pretrained(self.model_name)
+
+    def _sample_indices(self, frame_count):
+        if frame_count <= self.max_frames:
+            return list(range(frame_count))
+        return np.linspace(0, frame_count - 1, self.max_frames, dtype=int).tolist()
 
     def caption(self, frames, fps) -> str:
-        raise NotImplementedError(f"TODO(P4): implement caption for method={self.method}")
+        if len(frames) == 0:
+            raise ValueError("Cannot caption a video with no frames.")
+        if fps <= 0:
+            raise ValueError(f"fps must be positive, got {fps}.")
+
+        import cv2
+        import torch
+        from PIL import Image
+
+        indices = self._sample_indices(len(frames))
+        content = []
+        sampled_times = []
+        for index in indices:
+            frame = frames[index]
+            if frame is None or frame.ndim != 3 or frame.shape[2] != 3:
+                raise ValueError(f"Frame {index} must be a 3-channel BGR image.")
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            content.append({"type": "image", "image": Image.fromarray(rgb)})
+            sampled_times.append(round(index / fps, 2))
+
+        lang = "Chinese" if self.language.lower().startswith("zh") else self.language
+        content.append({
+            "type": "text",
+            "text": (
+                f"The images are uniformly sampled frames from one video in chronological order. "
+                f"Their timestamps in seconds are {sampled_times}. Describe the main events and "
+                f"their temporal order in concise {lang}. Do not list the images separately."
+            ),
+        })
+        messages = [{"role": "user", "content": content}]
+        prompt = self.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        from qwen_vl_utils import process_vision_info
+
+        image_inputs, video_inputs = process_vision_info(messages)
+        inputs = self.processor(
+            text=[prompt], images=image_inputs, videos=video_inputs,
+            padding=True, return_tensors="pt",
+        ).to(self.device)
+        with torch.inference_mode():
+            generated = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens)
+        generated = [out[len(inp):] for inp, out in zip(inputs.input_ids, generated)]
+        return self.processor.batch_decode(
+            generated, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )[0].strip()

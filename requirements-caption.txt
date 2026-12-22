@@ -1,0 +1,9 @@
+# Install a PyTorch build that matches the host CPU/CUDA environment separately.
+torchvision
+transformers>=4.45
+accelerate
+qwen-vl-utils
+opencv-python>=4.8
+numpy
+pyyaml
+Pillow

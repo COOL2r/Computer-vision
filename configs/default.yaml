@@ -31,6 +31,7 @@ caption:                      # 阶段 4：视频描述
   method: qwen2vl             # qwen2vl | videollama2 | s2vt | clip4caption
   model_name: Qwen/Qwen2-VL-2B-Instruct
   max_new_tokens: 64
+  max_frames: 16
   language: zh
 
 degrade:                      # 退化模拟参数（与参考论文一致）
