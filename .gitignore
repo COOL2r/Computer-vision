@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+
+# 数据与权重不入库
+data/*
+!data/README.md
+weights/*
+outputs/*
+!outputs/.gitkeep

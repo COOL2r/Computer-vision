@@ -1,0 +1,38 @@
+# 低质量视频增强与描述系统 — 默认配置
+project:
+  name: low_quality_video_system
+  device: cuda
+
+quality:                      # 阶段 1：质量三分类
+  enabled: true
+  model_path: weights/quality_classifier.pth
+  classes: [high, medium, low]
+  num_patches: 5
+
+enhance:
+  sr:                         # 阶段 2：全局超分
+    enabled: true
+    method: realesrgan        # realesrgan | realviformer | basicvsrpp | erbn
+    scale: 2
+    model_path: weights/RealESRGAN_x2plus.pth
+  face:                       # 阶段 3：人脸增强（新增分支）
+    enabled: true
+    method: codeformer        # codeformer | gfpgan
+    weight: 0.7               # CodeFormer 保真度权重 w（建议 0.5~0.7）
+    det_model: retinaface_resnet50
+    face_size: 512
+    min_face_size: 32
+    gate_by_quality: true     # 仅对 medium/low 质量帧触发
+    temporal_smooth: false    # 光流 EMA 时序平滑（可选）
+    temporal_beta: 0.4
+
+caption:                      # 阶段 4：视频描述
+  enabled: true
+  method: qwen2vl             # qwen2vl | videollama2 | s2vt | clip4caption
+  model_name: Qwen/Qwen2-VL-2B-Instruct
+  max_new_tokens: 64
+  language: zh
+
+degrade:                      # 退化模拟参数（与参考论文一致）
+  hevc_qps: [0, 37, 47]
+  downsample_scale: 0.5
