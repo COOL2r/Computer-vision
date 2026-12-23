@@ -50,6 +50,8 @@ low_quality_video_system/
 ├── outputs/                      # 退化视频 / 增强结果
 ├── docs/
 │   ├── project_plan.md           # 项目框架安排与进度计划
+│   ├── implementation_roadmap.md # 当前实施顺序、交付物与验收门槛
+│   ├── quality_classifier.md     # 质量分类输入协议、manifest 与命令
 │   └── 参考文献.md                # 参考文献清单
 ├── scripts/
 │   ├── simulate_degradation.py   # 生成 HO/MO/LO/HD/MD/LD 六种退化条件
@@ -63,6 +65,16 @@ low_quality_video_system/
     ├── sr_enhancer.py            # 阶段 2：全局超分
     ├── face_enhancer.py          # 阶段 3：人脸增强（新增）
     └── captioner.py              # 阶段 4：视频描述
+```
+
+## 质量分类基线
+
+质量分类代码、独立训练/评估/推理命令和 JSONL manifest 格式见 [docs/quality_classifier.md](docs/quality_classifier.md)。训练集和 checkpoint 当前尚未提供；分类命令需要先有训练好的权重，不能用随机初始化网络给出质量结论。
+
+```bash
+python scripts/train_quality_classifier.py --config configs/quality_baseline.yaml
+python scripts/evaluate_quality_classifier.py --config configs/quality_baseline.yaml --manifest data/quality/test.jsonl --weights weights/quality_classifier/best.pth
+python scripts/classify_quality.py --input data/samples/sample01.jpeg --weights weights/quality_classifier/best.pth
 ```
 
 ## 快速开始
@@ -93,10 +105,11 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [x] 初步工程化：配置校验、视频写入校验、运行清单与阶段耗时记录
 - [x] P1 Qwen2-VL 描述基线接口与均匀抽帧
 - [x] P3 CodeFormer 单帧/视频帧人脸检测、对齐、复原、贴回及质量标签门控
+- [x] P2 质量分类器网络、manifest 数据接口、训练/评估/推理脚本（未训练，暂无分类权重）
 - [x] 本机部署说明、描述依赖清单与环境预检脚本
 - [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
 - [ ] S2VT 论文基线与指标评测脚本
-- [ ] P2 质量分类网络 + 全局超分接入
+- [ ] P2 真实数据准备、质量分类训练与质量分类/SR主流程验证
 - [ ] P4 中文描述与系统集成
 
 独立产品界面预览与前后端 API 契约见 [product-ui/README.md](product-ui/README.md)。该界面当前不连接推理后端。

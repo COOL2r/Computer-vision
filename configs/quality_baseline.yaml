@@ -1,0 +1,30 @@
+# Independent quality-classifier configuration.
+# Network/training defaults follow the current repository paper notes and remain
+# configurable until the corresponding paper details have been checked.
+quality:
+  input_size: 64
+  classes: [high, medium, low]
+  model_path: weights/quality_classifier/best.pth
+  device: auto
+  num_patches: 5
+  seed: 42
+
+  model:
+    channels: [16, 32, 64, 128]
+    fc_features: 256
+    dropout: 0.5
+
+  data:
+    train_manifest: data/quality/train.jsonl
+    val_manifest: data/quality/val.jsonl
+    test_manifest: data/quality/test.jsonl
+
+  training:
+    epochs: 150
+    batch_size: 32
+    learning_rate: 0.0001
+    weight_decay: 0.0
+    num_workers: 0
+    horizontal_flip: true
+    vertical_flip: false
+    rotate_90: true

@@ -5,7 +5,7 @@ project:
 
 quality:                      # 阶段 1：质量三分类
   enabled: true
-  model_path: weights/quality_classifier.pth
+  model_path: weights/quality_classifier/best.pth
   classes: [high, medium, low]
   num_patches: 5
 
