@@ -60,11 +60,38 @@ def validate_config(config: dict) -> dict:
                                    f"enhance.sr.models.{label}")
 
     if face["enabled"]:
-        if face.get("method") not in {"codeformer", "gfpgan"}:
-            raise ConfigError("enhance.face.method is missing or unsupported.")
+        if face.get("method") != "codeformer":
+            raise ConfigError("enhance.face.method must be 'codeformer'.")
         weight = face.get("weight", 0.7)
-        if not isinstance(weight, (int, float)) or not 0 <= weight <= 1:
+        if not isinstance(weight, (int, float)) or isinstance(weight, bool) or not 0 <= weight <= 1:
             raise ConfigError("enhance.face.weight must be between 0 and 1.")
+        detector = face.get("det_model", "retinaface_resnet50")
+        if detector not in {"retinaface_resnet50", "retinaface_mobile0.25"}:
+            raise ConfigError(
+                "enhance.face.det_model must be 'retinaface_resnet50' or 'retinaface_mobile0.25'."
+            )
+        confidence = face.get("confidence_threshold", 0.65)
+        if (not isinstance(confidence, (int, float)) or isinstance(confidence, bool)
+                or not 0 <= confidence <= 1):
+            raise ConfigError("enhance.face.confidence_threshold must be between 0 and 1.")
+        face_size = face.get("face_size", 512)
+        if not isinstance(face_size, int) or isinstance(face_size, bool) or face_size != 512:
+            raise ConfigError("enhance.face.face_size must be 512 for CodeFormer.")
+        min_face_size = face.get("min_face_size", 32)
+        if (not isinstance(min_face_size, int) or isinstance(min_face_size, bool)
+                or min_face_size < 1):
+            raise ConfigError("enhance.face.min_face_size must be a positive integer.")
+        model_path = face.get("model_path", "weights/CodeFormer/codeformer.pth")
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ConfigError("enhance.face.model_path must be a non-empty path.")
+        gate_by_quality = face.get("gate_by_quality", True)
+        if not isinstance(gate_by_quality, bool):
+            raise ConfigError("enhance.face.gate_by_quality must be a boolean.")
+        temporal_smooth = face.get("temporal_smooth", False)
+        if not isinstance(temporal_smooth, bool):
+            raise ConfigError("enhance.face.temporal_smooth must be a boolean.")
+        if temporal_smooth:
+            raise ConfigError("enhance.face.temporal_smooth is not implemented yet; set it to false.")
 
     if caption["enabled"]:
         if caption.get("method") not in {"qwen2vl", "videollama2", "s2vt", "clip4caption"}:

@@ -57,12 +57,13 @@ class LQVCPipeline:
                 method=face["method"],
                 weight=face.get("weight", 0.7),
                 det_model=face.get("det_model", "retinaface_resnet50"),
+                confidence_threshold=face.get("confidence_threshold", 0.65),
+                model_path=face.get("model_path", "weights/CodeFormer/codeformer.pth"),
                 face_size=face.get("face_size", 512),
                 min_face_size=face.get("min_face_size", 32),
                 device=device,
                 gate_by_quality=face.get("gate_by_quality", True),
                 temporal_smooth=face.get("temporal_smooth", False),
-                temporal_beta=face.get("temporal_beta", 0.4),
             )
 
         if cfg["caption"]["enabled"]:

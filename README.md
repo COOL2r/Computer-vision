@@ -29,7 +29,7 @@ Communication Systems*, IEEE Access 2024（参考文献清单见 [docs/参考文
    ├── 无脸 / 高质量帧（门控跳过）──────────────────┐
    │                                                │
    └► [3 人脸增强 FaceEnhancer]                     │
-        检测 → 5 点对齐 512×512 → CodeFormer/GFPGAN → 逆仿射+羽化贴回
+        RetinaFace 检测 → 5 点对齐 512×512 → CodeFormer → 逆仿射+羽化贴回
                                                        │
                                                        ▼
 [4 抽帧与视频描述 VideoCaptioner] ──► 文字描述
@@ -76,7 +76,11 @@ pip install -r requirements.txt
 # 1) 生成六种退化条件
 python scripts/simulate_degradation.py --input demo.mp4 --out_dir outputs/degraded
 
-# 2) 运行完整管线（需先实现各阶段 TODO）
+# 2) 独立运行人脸复原（需安装 CodeFormer 依赖并准备模型权重）
+python scripts/run_pipeline.py --input demo.mp4 --config configs/face_baseline.yaml --output outputs/demo_face.mp4
+python scripts/enhance_face_image.py --input data/samples/04.jpg --output outputs/demo_face.png
+
+# 3) 运行完整管线（质量分类和全局超分仍待实现）
 python scripts/run_pipeline.py --input outputs/degraded/demo_LD.mp4 --output outputs/demo_LD_enhanced.mp4
 
 # 仅运行 Qwen2-VL 描述基线（首次运行会下载模型）
@@ -88,10 +92,11 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [x] 目录骨架、配置、退化模拟、视频 I/O
 - [x] 初步工程化：配置校验、视频写入校验、运行清单与阶段耗时记录
 - [x] P1 Qwen2-VL 描述基线接口与均匀抽帧
+- [x] P3 CodeFormer 单帧/视频帧人脸检测、对齐、复原、贴回及质量标签门控
 - [x] 本机部署说明、描述依赖清单与环境预检脚本
+- [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
 - [ ] S2VT 论文基线与指标评测脚本
 - [ ] P2 质量分类网络 + 全局超分接入
-- [ ] P3 人脸增强分支（检测 / 对齐 / 复原 / 贴回）
 - [ ] P4 中文描述与系统集成
 
 独立产品界面预览与前后端 API 契约见 [product-ui/README.md](product-ui/README.md)。该界面当前不连接推理后端。

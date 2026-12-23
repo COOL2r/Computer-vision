@@ -23,6 +23,7 @@ IMPORTS = {
     "opencv-python": "cv2",
     "PyYAML": "yaml",
     "Pillow": "PIL",
+    "codeformer-pip": "codeformer",
 }
 
 
@@ -61,16 +62,25 @@ def main():
         enabled_unimplemented.append("quality classifier")
     if config["enhance"]["sr"]["enabled"]:
         enabled_unimplemented.append("super-resolution inference")
-    if config["enhance"]["face"]["enabled"]:
-        enabled_unimplemented.append("face restoration inference")
     if config["caption"]["enabled"] and config["caption"].get("method") != "qwen2vl":
         enabled_unimplemented.append(f"caption method {config['caption'].get('method')}")
 
     required = ["torch", "opencv-python", "PyYAML"]
     if config["caption"]["enabled"] and config["caption"].get("method") == "qwen2vl":
         required.extend(["transformers", "accelerate", "qwen-vl-utils", "Pillow"])
+    if config["enhance"]["face"]["enabled"]:
+        required.append("codeformer-pip")
     missing = [name for name in required if not packages[name]]
-    ready = not missing and not enabled_unimplemented and not device_mismatch
+    missing_weights = []
+    if config["enhance"]["face"]["enabled"]:
+        model_path = Path(config["enhance"]["face"].get(
+            "model_path", "weights/CodeFormer/codeformer.pth"
+        ))
+        if not model_path.is_absolute():
+            model_path = ROOT / model_path
+        if not model_path.is_file():
+            missing_weights.append(str(model_path))
+    ready = not missing and not missing_weights and not enabled_unimplemented and not device_mismatch
     report = {
         "python": sys.version.split()[0],
         "python_executable": sys.executable,
@@ -82,6 +92,7 @@ def main():
         "device_mismatch": device_mismatch,
         "ffmpeg": check_ffmpeg(),
         "missing_dependencies": missing,
+        "missing_model_weights": missing_weights,
         "enabled_unimplemented_stages": enabled_unimplemented,
         "selected_config_runtime_ready": ready,
     }
@@ -98,7 +109,9 @@ def main():
             print(f"Configured device '{device}' is unavailable.")
         print(f"ffmpeg/libx265: {report['ffmpeg']}")
         if missing:
-            print("Missing caption dependencies: " + ", ".join(missing))
+            print("Missing dependencies: " + ", ".join(missing))
+        if missing_weights:
+            print("Missing model weights: " + ", ".join(missing_weights))
         if enabled_unimplemented:
             print("Enabled stages without inference implementation: " + ", ".join(enabled_unimplemented))
         print("Selected config runtime: " + ("ready for model loading" if ready else "not ready"))

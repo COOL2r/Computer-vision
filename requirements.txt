@@ -6,9 +6,8 @@ numpy
 pyyaml
 Pillow
 
-# 人脸增强分支（P3，按 CodeFormer / GFPGAN 官方 requirements 固定版本）
-basicsr
-facexlib
+# 人脸增强分支（CodeFormer + bundled BasicSR/FaceLib）
+codeformer-pip==0.0.4
 
 # 视频描述（P4）
 transformers>=4.45

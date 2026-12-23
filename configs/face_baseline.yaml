@@ -1,0 +1,37 @@
+# 独立运行人脸增强：跳过当前尚未接入的质量分类、全局超分和视频描述。
+project:
+  name: face_restoration_baseline
+  device: cpu
+
+quality:
+  enabled: false
+  num_patches: 5
+
+enhance:
+  sr:
+    enabled: false
+    method: realesrgan
+    scale: 2
+  face:
+    enabled: true
+    method: codeformer
+    model_path: weights/CodeFormer/codeformer.pth
+    weight: 0.7
+    det_model: retinaface_resnet50
+    confidence_threshold: 0.65
+    face_size: 512
+    min_face_size: 32
+    gate_by_quality: false
+    temporal_smooth: false
+
+caption:
+  enabled: false
+  method: qwen2vl
+  model_name: Qwen/Qwen2-VL-2B-Instruct
+  max_new_tokens: 64
+  max_frames: 16
+  language: zh
+
+degrade:
+  hevc_qps: [0, 37, 47]
+  downsample_scale: 0.5

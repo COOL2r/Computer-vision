@@ -17,14 +17,15 @@ enhance:
     model_path: weights/RealESRGAN_x2plus.pth
   face:                       # 阶段 3：人脸增强（新增分支）
     enabled: true
-    method: codeformer        # codeformer | gfpgan
-    weight: 0.7               # CodeFormer 保真度权重 w（建议 0.5~0.7）
+    method: codeformer        # 当前实现：CodeFormer
+    model_path: weights/CodeFormer/codeformer.pth
+    weight: 0.7               # CodeFormer 保真度 w，范围 [0, 1]
     det_model: retinaface_resnet50
+    confidence_threshold: 0.65
     face_size: 512
     min_face_size: 32
     gate_by_quality: true     # 仅对 medium/low 质量帧触发
-    temporal_smooth: false    # 光流 EMA 时序平滑（可选）
-    temporal_beta: 0.4
+    temporal_smooth: false    # 跨帧稳定暂未实现，保持 false
 
 caption:                      # 阶段 4：视频描述
   enabled: true

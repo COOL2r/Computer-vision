@@ -28,7 +28,7 @@
    ├── 无脸 / 高质量帧（门控跳过）──────────────────┐
    │                                                │
    └► [3 人脸增强 FaceEnhancer]                     │
-        检测 → 5 点对齐 512×512 → CodeFormer/GFPGAN → 逆仿射+羽化贴回
+        RetinaFace 检测 → 5 点对齐 512×512 → CodeFormer → 逆仿射+羽化贴回
                                                        │
                                                        ▼
 [4 视频描述 VideoCaptioner]（Qwen2-VL / S2VT）──► 文字描述 + 增强视频
@@ -40,7 +40,7 @@
 |---|---|---|---|
 | 1 | 质量分类 | 帧 → high/medium/low | 64×64 patch，N=5 patch 投票；也可替换为连续 IQA 分数 |
 | 2 | 全局超分 | 帧 → 2× 增强帧 | Real-ESRGAN（单帧基线）/ RealViformer（时序）/ ERBN（论文复现） |
-| 3 | 人脸增强 | 帧 → 人脸区域复原后的帧 | 检测 → 5 点对齐 → CodeFormer/GFPGAN → 逆仿射 + 羽化贴回；可选质量门控与时序平滑 |
+| 3 | 人脸增强 | 帧 → 人脸区域复原后的帧 | RetinaFace 检测 → 5 点对齐 → CodeFormer → 逆仿射 + 羽化贴回；按配置做质量门控 |
 | 4 | 视频描述 | 帧序列 → 文本 | Qwen2-VL-2B（中文）/ S2VT（论文基线） |
 
 ## 3. 目录结构与模块职责
@@ -64,7 +64,7 @@ low_quality_video_system/
     ├── pipeline.py               # 四阶段编排
     ├── quality_classifier.py     # 阶段 1 接口（TODO）
     ├── sr_enhancer.py            # 阶段 2 接口（TODO）
-    ├── face_enhancer.py          # 阶段 3 接口（TODO）
+    ├── face_enhancer.py          # 阶段 3 CodeFormer 推理实现
     └── captioner.py              # 阶段 4 接口（TODO）
 ```
 
@@ -76,6 +76,11 @@ low_quality_video_system/
 - `VideoCaptioner.caption(frames, fps) -> str`
 - `LQVCPipeline(config).run(video_path, save_path=None) -> {"caption", "frame_quality"}`
 
+### 当前人脸分支实现范围
+
+- 已实现：CodeFormer 权重加载；RetinaFace ResNet50/Mobile 检测；置信度和最小脸尺寸筛选；五点对齐、逐脸复原、逆仿射羽化贴回；有质量标签时可跳过 high 帧。
+- 暂未实现：GFPGAN、跨帧跟踪/时序稳定、推理效果与速度评测。独立配置见 `configs/face_baseline.yaml`；模型权重需由部署者放入 `weights/`。
+
 ## 4. 数据、模型与依赖
 
 | 用途 | 资源 |
@@ -83,7 +88,7 @@ low_quality_video_system/
 | 描述数据集 | MSVD（1970 片段，MSVD 镜像）；可选 MSR-VTT |
 | 超分训练/测试 | DIV2K（800 训练图）；Set5/Set14/B100/Manga109/Urban100 |
 | 全局超分权重 | Real-ESRGAN x2plus / RealViformer |
-| 人脸复原权重 | CodeFormer / GFPGAN v1.4（facexlib 提供检测与对齐） |
+| 人脸复原权重 | CodeFormer（FaceLib 提供 RetinaFace 检测与五点对齐） |
 | 描述模型 | Qwen2-VL-2B-Instruct（或 VideoLLaMA2 / S2VT 基线） |
 | 外部工具 | ffmpeg + libx265（退化模拟） |
 
@@ -98,7 +103,7 @@ low_quality_video_system/
 | P0 环境与数据 | 第 1 周 12/22–12/28 | 装依赖、验证 ffmpeg/libx265、下载 MSVD 与 DIV2K、跑退化脚本 | 环境 + 数据 + 6 种退化视频 | 六条件视频可生成，QP 越大画质越差 |
 | P1 退化影响基线 | 第 2 周 12/29–1/4 | 接入首个描述模型（Qwen2-VL 或 S2VT），评测六条件 | 复现 Table III 趋势的结果表 | LO/LD 指标明显低于 HO/HD |
 | P2 质量分类 + 全局增强 | 第 3–4 周 1/5–1/18 | 训练质量分类网络；接入 Real-ESRGAN/RealViformer；实现门控与随机条件评测 | 分类器权重 + 增强管线 + 随机条件对比 | 分类准确率 ≥ 90%；随机条件下描述指标提升 |
-| P3 人脸增强分支 | 第 5 周 1/19–1/25 | 检测/对齐/CodeFormer/贴回；质量门控；可选时序平滑 | face_enhancer.py + 消融结果 | 人脸裁剪 PSNR/IDS 提升，端到端描述指标不降 |
+| P3 人脸增强分支 | 第 5 周 1/19–1/25 | 已接入 CodeFormer 检测/对齐/复原/贴回；待加时序稳定与消融评测 | face_enhancer.py + 消融结果 | 人脸裁剪 PSNR/IDS 提升，端到端描述指标不降 |
 | P4 描述升级 | 第 6 周 1/26–2/1 | Qwen2-VL-2B 中文描述；与 S2VT 对比 | 描述模块 | 生成中文描述样例 |
 | P5 系统集成与评测 | 第 7–8 周 2/2–2/15 | 全流程脚本、指标统计、消融实验、报告与演示 | 演示视频 + 报告 | 一条命令跑通全流程；消融表齐全 |
 | P6 可选扩展 | 第 9 周起 2/16 起 | KEEP 视频级人脸对比、ERBN 复现、PDVC 密集描述 | — | 视时间而定 |
