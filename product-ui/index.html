@@ -105,7 +105,7 @@
                 </label>
                 <label class="stage-row" for="stageFace">
                   <span class="stage-number">03</span><span class="stage-symbol face-symbol">⌘</span>
-                  <span class="stage-copy"><strong>人脸增强</strong><small>检测并复原视频中的人脸区域</small></span>
+                  <span class="stage-copy"><strong>人脸检测与复原</strong><small>定位人脸、对齐并增强面部区域</small></span>
                   <span class="stage-status planned">接口待接入</span>
                   <span class="switch-wrap"><input id="stageFace" type="checkbox"><i class="switch"></i></span>
                 </label>
@@ -116,6 +116,22 @@
                   <span class="switch-wrap"><input id="stageCaption" type="checkbox" checked><i class="switch"></i></span>
                 </label>
               </div>
+              <section class="face-config" id="faceConfig" hidden aria-label="人脸处理配置">
+                <div class="face-config-head">
+                  <div class="face-art" aria-hidden="true"><i></i><b></b><span></span></div>
+                  <div><strong>FACE RESTORATION</strong><small>检测 → 对齐 → 复原 → 融合</small></div>
+                  <span class="face-config-tag">配置预览</span>
+                </div>
+                <div class="face-options-grid">
+                  <label class="face-field"><span>人脸检测器</span><select id="faceDetector"><option value="retinaface_resnet50">RetinaFace · ResNet50</option><option value="scrfd">SCRFD · 轻量</option></select></label>
+                  <label class="face-field"><span>复原模型</span><select id="faceRestorer"><option value="codeformer">CodeFormer</option><option value="gfpgan">GFPGAN</option></select></label>
+                </div>
+                <div class="face-range-row"><label for="faceConfidence">检测置信度</label><strong id="faceConfidenceValue">0.65</strong></div>
+                <input class="range-input face-range" id="faceConfidence" type="range" min="0.30" max="0.95" step="0.05" value="0.65">
+                <div class="face-range-row fidelity-row"><label for="faceFidelity">复原保真度</label><strong id="faceFidelityValue">0.70</strong></div>
+                <input class="range-input face-range fidelity-range" id="faceFidelity" type="range" min="0.30" max="1.00" step="0.05" value="0.70">
+                <div class="face-config-foot"><span>↗</span>仅处理人脸区域；当前为界面配置，不输出身份信息。</div>
+              </section>
               <div class="workflow-note"><span>✦</span><span>当前前端仅保留阶段选择与参数接口，实际推理由后续后端接入。</span></div>
             </section>
           </div>

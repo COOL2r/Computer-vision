@@ -65,6 +65,12 @@ function currentConfig() {
       max_new_tokens: Number(byId("maxTokens").value),
       language: byId("languageSelect").value,
     },
+    face: {
+      detector: byId("faceDetector").value,
+      restorer: byId("faceRestorer").value,
+      confidence_threshold: Number(byId("faceConfidence").value),
+      fidelity: Number(byId("faceFidelity").value),
+    },
   };
 }
 
@@ -75,6 +81,8 @@ function updateSummary() {
   byId("summaryFrames").textContent = `${frames} 帧抽样`;
   byId("summaryLang").textContent = language;
   byId("tokenValue").textContent = `${byId("maxTokens").value} tokens`;
+  byId("faceConfidenceValue").textContent = Number(byId("faceConfidence").value).toFixed(2);
+  byId("faceFidelityValue").textContent = Number(byId("faceFidelity").value).toFixed(2);
   const stageCount = ["stageQuality", "stageSr", "stageFace", "stageCaption"]
     .filter((id) => byId(id).checked).length;
   byId("summaryStages").textContent = `${stageCount} 个阶段`;
@@ -90,6 +98,7 @@ function syncFlowNodes() {
     node.classList.toggle("active", enabled[index] && index === activeIndex);
     node.setAttribute("aria-pressed", String(enabled[index]));
   });
+  byId("faceConfig").hidden = !byId("stageFace").checked;
   document.querySelectorAll(".flow-link").forEach((link, index) => {
     link.classList.toggle("lit", enabled[index] && enabled[index + 1]);
   });
@@ -156,6 +165,8 @@ dropzone.addEventListener("drop", (event) => chooseFile(event.dataTransfer.files
 byId("frameCount").addEventListener("input", updateSummary);
 byId("maxTokens").addEventListener("input", updateSummary);
 byId("languageSelect").addEventListener("change", updateSummary);
+byId("faceConfidence").addEventListener("input", updateSummary);
+byId("faceFidelity").addEventListener("input", updateSummary);
 byId("presetSelect").addEventListener("change", (event) => applyPreset(event.target.value));
 byId("resetStages").addEventListener("click", () => { byId("presetSelect").value = "caption"; applyPreset("caption"); showToast("已恢复描述基线配置"); });
 byId("runButton").addEventListener("click", submitJob);

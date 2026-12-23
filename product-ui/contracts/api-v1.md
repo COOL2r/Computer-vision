@@ -30,7 +30,7 @@ Multipart form data: `video` (file) and `config` (JSON string).
 }
 ```
 
-The UI config currently contains `preset`, `stages` (`quality`, `super_resolution`, `face_enhancement`, `caption`) and caption parameters (`max_frames`, `max_new_tokens`, `language`). The backend should validate all values independently.
+The UI config currently contains `preset`, `stages` (`quality`, `super_resolution`, `face_enhancement`, `caption`), caption parameters (`max_frames`, `max_new_tokens`, `language`) and face parameters (`detector`, `restorer`, `confidence_threshold`, `fidelity`). The backend should validate all values independently. Face processing here means detection/alignment/restoration; identity recognition is out of scope.
 
 ## `GET /jobs/{job_id}`
 
