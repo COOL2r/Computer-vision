@@ -92,6 +92,9 @@ python scripts/simulate_degradation.py --input demo.mp4 --out_dir outputs/degrad
 python scripts/run_pipeline.py --input demo.mp4 --config configs/face_baseline.yaml --output outputs/demo_face.mp4
 python scripts/enhance_face_image.py --input data/samples/04.jpg --output outputs/demo_face.png
 
+# 长视频逐帧流式处理，指定可用的 CUDA PyTorch 环境；--max-frames 可限制预览帧数
+python scripts/enhance_face_video_stream.py --input demo.mp4 --output outputs/demo_face_gpu.mp4 --device cuda
+
 # 3) 运行完整管线（质量分类和全局超分仍待实现）
 python scripts/run_pipeline.py --input outputs/degraded/demo_LD.mp4 --output outputs/demo_LD_enhanced.mp4
 
@@ -99,12 +102,15 @@ python scripts/run_pipeline.py --input outputs/degraded/demo_LD.mp4 --output out
 python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baseline.yaml
 ```
 
+流式脚本逐帧处理长视频以控制内存；当前 OpenCV 输出不复制源音轨。
+
 ## 当前状态
 
 - [x] 目录骨架、配置、退化模拟、视频 I/O
 - [x] 初步工程化：配置校验、视频写入校验、运行清单与阶段耗时记录
 - [x] P1 Qwen2-VL 描述基线接口与均匀抽帧
 - [x] P3 CodeFormer 单帧/视频帧人脸检测、对齐、复原、贴回及质量标签门控
+- [x] CodeFormer 视频流式 GPU 处理入口，支持限制预览帧数
 - [x] P2 质量分类器网络、manifest 数据接口、训练/评估/推理脚本（未训练，暂无分类权重）
 - [x] 本机部署说明、描述依赖清单与环境预检脚本
 - [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
