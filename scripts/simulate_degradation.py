@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from lqvc.degrade import CONDITIONS, degrade_video, has_ffmpeg
+from lqvc.degrade import CONDITIONS, degrade_video, has_libx265
 
 
 def main():
@@ -19,8 +19,8 @@ def main():
                         choices=list(CONDITIONS))
     args = parser.parse_args()
 
-    if not has_ffmpeg():
-        raise SystemExit("ffmpeg not found. Install ffmpeg with libx265 support first.")
+    if not has_libx265():
+        raise SystemExit("FFmpeg with the libx265 encoder was not found. Install it before generating degraded videos.")
 
     src = Path(args.input)
     out_dir = Path(args.out_dir)

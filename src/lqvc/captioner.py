@@ -1,12 +1,7 @@
-"""Stage 4 - video captioning.
-
-Methods (config: caption.method):
-    s2vt          paper's baseline (Inception-v4 features + 2-layer LSTM)
-    clip4caption  CLIP-enhanced captioner
-    qwen2vl       video MLLM (recommended, supports Chinese)
-    videollama2   video MLLM alternative
-"""
+"""Stage 3 - Qwen2-VL video captioning."""
 from __future__ import annotations
+
+import math
 
 import numpy as np
 
@@ -14,6 +9,14 @@ import numpy as np
 class VideoCaptioner:
     def __init__(self, method="qwen2vl", model_name=None, device="cuda",
                  max_new_tokens=64, language="zh", max_frames=16):
+        if method != "qwen2vl":
+            raise ValueError("Only the qwen2vl captioning method is implemented.")
+        if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or max_new_tokens < 1:
+            raise ValueError("max_new_tokens must be a positive integer.")
+        if not isinstance(max_frames, int) or isinstance(max_frames, bool) or max_frames < 1:
+            raise ValueError("max_frames must be a positive integer.")
+        if not isinstance(language, str) or not language.strip():
+            raise ValueError("language must be a non-empty string.")
         self.method = method
         self.model_name = model_name or "Qwen/Qwen2-VL-2B-Instruct"
         self.device = device
@@ -51,11 +54,21 @@ class VideoCaptioner:
             return list(range(frame_count))
         return np.linspace(0, frame_count - 1, self.max_frames, dtype=int).tolist()
 
-    def caption(self, frames, fps) -> str:
+    def caption(self, frames, fps, timestamps=None) -> str:
         if len(frames) == 0:
             raise ValueError("Cannot caption a video with no frames.")
-        if fps <= 0:
+        if not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0:
             raise ValueError(f"fps must be positive, got {fps}.")
+        if timestamps is not None:
+            timestamps = list(timestamps)
+            if len(timestamps) != len(frames):
+                raise ValueError("timestamps must contain one value per frame.")
+            if any(
+                not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value < 0
+                for value in timestamps
+            ):
+                raise ValueError("timestamps must contain finite, non-negative numbers.")
 
         import cv2
         import torch
@@ -68,18 +81,29 @@ class VideoCaptioner:
             frame = frames[index]
             if frame is None or frame.ndim != 3 or frame.shape[2] != 3:
                 raise ValueError(f"Frame {index} must be a 3-channel BGR image.")
+            if frame.dtype != np.uint8:
+                raise ValueError(f"Frame {index} must use uint8 pixel values.")
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             content.append({"type": "image", "image": Image.fromarray(rgb)})
-            sampled_times.append(round(index / fps, 2))
+            sampled_times.append(
+                round(timestamps[index], 2) if timestamps is not None
+                else round(index / fps, 2)
+            )
 
-        lang = "Chinese" if self.language.lower().startswith("zh") else self.language
-        content.append({
-            "type": "text",
-            "text": (
+        if self.language.lower().startswith("zh"):
+            instruction = (
+                f"以下图像是同一段视频按时间顺序抽取的帧，时间戳（秒）为 {sampled_times}。"
+                "请用简洁自然的中文概括主要事件及其先后变化，不要逐张说明，也不要补充画面中无法确认的信息。"
+            )
+        else:
+            instruction = (
                 f"The images are uniformly sampled frames from one video in chronological order. "
                 f"Their timestamps in seconds are {sampled_times}. Describe the main events and "
-                f"their temporal order in concise {lang}. Do not list the images separately."
-            ),
+                f"their temporal order in concise {self.language}. Do not list the images separately."
+            )
+        content.append({
+            "type": "text",
+            "text": instruction,
         })
         messages = [{"role": "user", "content": content}]
         prompt = self.processor.apply_chat_template(

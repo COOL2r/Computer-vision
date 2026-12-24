@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import cv2
+import numpy as np
 
 from lqvc.config import load_config
 from lqvc.face_enhancer import FaceEnhancer
@@ -26,8 +27,12 @@ def main():
     if not face["enabled"]:
         raise ValueError("The selected config has enhance.face.enabled=false.")
 
-    input_path = Path(args.input)
-    frame = cv2.imread(str(input_path), cv2.IMREAD_COLOR)
+    input_path = Path(args.input).expanduser().resolve()
+    output_path = Path(args.output).expanduser().resolve()
+    if input_path == output_path:
+        raise ValueError("Input and output image paths must be different.")
+    frame_data = np.fromfile(str(input_path), dtype=np.uint8)
+    frame = cv2.imdecode(frame_data, cv2.IMREAD_COLOR)
     if frame is None:
         raise FileNotFoundError(f"Could not read input image: {input_path}")
 
@@ -40,15 +45,19 @@ def main():
         face_size=face.get("face_size", 512),
         min_face_size=face.get("min_face_size", 32),
         device=config["project"]["device"],
-        gate_by_quality=False,
         temporal_smooth=face.get("temporal_smooth", False),
     )
     restored = enhancer.enhance_frame(frame)
 
-    output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(output_path), restored):
-        raise OSError(f"Could not write output image: {output_path}")
+    extension = output_path.suffix or ".png"
+    encoded_ok, encoded = cv2.imencode(extension, restored)
+    if not encoded_ok:
+        raise OSError(f"Could not encode restored image as {extension}.")
+    try:
+        encoded.tofile(str(output_path))
+    except OSError as exc:
+        raise OSError(f"Could not write output image: {output_path}") from exc
     print(f"Restored image written to {output_path.resolve()}")
 
 

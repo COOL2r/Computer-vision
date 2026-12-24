@@ -3,19 +3,15 @@ project:
   name: low_quality_video_system
   device: cuda
 
-quality:                      # 阶段 1：质量三分类
-  enabled: true
-  model_path: weights/quality_classifier/best.pth
-  classes: [high, medium, low]
-  num_patches: 5
-
 enhance:
-  sr:                         # 阶段 2：全局超分
+  sr:                         # 阶段 1：全局超分
     enabled: true
-    method: realesrgan        # realesrgan | realviformer | basicvsrpp | erbn
+    method: realesrgan        # 当前实现：Real-ESRGAN x2plus
     scale: 2
     model_path: weights/RealESRGAN_x2plus.pth
-  face:                       # 阶段 3：人脸增强（新增分支）
+    tile: 400                  # 分块推理，降低 RTX 4060 显存峰值
+    tile_pad: 40
+  face:                       # 阶段 2：人脸增强（新增分支）
     enabled: true
     method: codeformer        # 当前实现：CodeFormer
     model_path: weights/CodeFormer/codeformer.pth
@@ -24,14 +20,13 @@ enhance:
     confidence_threshold: 0.65
     face_size: 512
     min_face_size: 32
-    gate_by_quality: true     # 仅对 medium/low 质量帧触发
     temporal_smooth: false    # 跨帧稳定暂未实现，保持 false
 
-caption:                      # 阶段 4：视频描述
+caption:                      # 阶段 3：视频描述
   enabled: true
-  method: qwen2vl             # qwen2vl | videollama2 | s2vt | clip4caption
+  method: qwen2vl             # 当前实现：Qwen2-VL
   model_name: Qwen/Qwen2-VL-2B-Instruct
-  max_new_tokens: 64
+  max_new_tokens: 128
   max_frames: 16
   language: zh
 

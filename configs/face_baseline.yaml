@@ -1,11 +1,7 @@
-# 独立运行人脸增强：跳过当前尚未接入的质量分类、全局超分和视频描述。
+# 独立运行人脸增强：跳过全局超分和视频描述。
 project:
   name: face_restoration_baseline
-  device: cpu
-
-quality:
-  enabled: false
-  num_patches: 5
+  device: cuda
 
 enhance:
   sr:
@@ -21,7 +17,6 @@ enhance:
     confidence_threshold: 0.65
     face_size: 512
     min_face_size: 32
-    gate_by_quality: false
     temporal_smooth: false
 
 caption:

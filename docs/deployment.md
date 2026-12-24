@@ -1,16 +1,16 @@
 # 本机部署（初步）
 
-当前可独立部署 Qwen2-VL 描述基线和 CodeFormer 人脸复原基线。质量分类网络与全局 SR 推理仍未实现，因此完整默认管线尚不能端到端运行。
+当前主路线不包含质量分类，配置为单一全局 SR、CodeFormer 人脸复原和 Qwen2-VL 描述。30 帧短片已通过单命令完成 SR → CodeFormer → Qwen CUDA 推理，总计约 87.7 秒，并生成视频和运行清单。视频入口现已接入 FFmpeg 源音轨复用；通用 `run_pipeline.py` 仍会把整段视频载入内存。
 
 ## 1. 创建虚拟环境
 
-在仓库根目录用 PowerShell 执行：
+在新环境中于仓库根目录用 PowerShell 执行：
 
 ```powershell
 python -m venv --system-site-packages .venv
 ```
 
-当前开发机已有 CPU 版 PyTorch、OpenCV、PyYAML 和 Pillow；`--system-site-packages` 让虚拟环境复用这些已安装包。后续命令直接使用 `.venv\Scripts\python.exe`，避免 PowerShell 执行策略影响虚拟环境激活。换机器部署时，仍需先安装匹配机器的 PyTorch 和基础依赖。
+本机项目 `.venv` 使用 Python 3.13.12 和 CUDA 版 PyTorch。后续命令使用 `.venv\Scripts\python.exe`，避免调用到系统中的其他 Python 环境。换机器时应新建独立虚拟环境，并先按目标 GPU 安装匹配的 PyTorch。
 
 ## 2. 安装 PyTorch 和描述依赖
 
@@ -21,15 +21,23 @@ python -m venv --system-site-packages .venv
 .venv\Scripts\python.exe -m pip install -r requirements-caption.txt
 ```
 
-PyTorch 安装命令需按目标机器选择，参考 [PyTorch 官方安装页](https://pytorch.org/get-started/locally/)。CPU 可以用于验证流程，但多帧视觉模型推理会较慢。当前 `caption_baseline.yaml` 使用 CPU，适配本次检测到的 CPU-only PyTorch；如果换成 CUDA 环境，应把 `project.device` 改为 `cuda`。描述模型首次加载时会从 Hugging Face 获取权重；应确保网络可访问并预留模型缓存空间。
+本机项目环境已安装 CUDA 版 PyTorch。新机器部署时，先从 [PyTorch 官方安装页](https://pytorch.org/get-started/locally/)选择对应的 CUDA wheel，再安装项目依赖。描述模型首次加载时会从 Hugging Face 获取权重；应确保网络可访问并预留模型缓存空间。默认主路线配置使用 CUDA。
+
+视频输出保留原音轨和退化模拟需要 FFmpeg。Windows 可使用 Winget 安装：
+
+```powershell
+winget install --id Gyan.FFmpeg --exact
+```
+
+安装后重新打开终端，再运行预检以刷新 PATH。
 
 ## 3. 预检
 
 ```powershell
-.venv\Scripts\python.exe scripts\check_environment.py --config configs\caption_baseline.yaml
+.venv\Scripts\python.exe scripts\check_environment.py --config configs\default.yaml
 ```
 
-该命令检查 Python 包、CUDA 可见性、ffmpeg/libx265，并指出配置里启用但尚未实现的阶段。基线配置通过预检后，才表示具备加载 Qwen2-VL 的软件条件；仍需真实视频才能验证端到端推理。
+该命令按完整主路线检查 Python 包、CUDA 可见性、模型权重、ffmpeg/ffprobe、音轨复用能力和 libx265。预检通过表示具备加载模型的本地条件；真实音画同步仍要用输入视频验收。
 
 ## 4. 运行描述基线
 
@@ -41,7 +49,7 @@ PyTorch 安装命令需按目标机器选择，参考 [PyTorch 官方安装页](
 
 ## 5. 当前环境预检快照
 
-本机 `.venv` 已安装描述依赖，Qwen2-VL 模型类及 `qwen-vl-utils` 可以导入，环境预检通过。该环境使用 Python 3.13.12 和 CPU 版 PyTorch，没有 CUDA；因此模型推理可尝试运行，但速度会较慢。Qwen2-VL 权重尚未下载，首次实际推理仍需要网络和足够的磁盘空间。ffmpeg 未安装，只影响退化数据生成，不影响描述基线。
+本机 `.venv` 为 Python 3.13.12、PyTorch CUDA 13.0 build，`torch.cuda.is_available()` 已确认可用，设备为 RTX 4060 Laptop GPU。Qwen2-VL-2B 权重已缓存且通过 SHA256 校验；离线描述推理已验证。Gyan FFmpeg 9.1 已安装并检测到 `ffmpeg`、`ffprobe`、`libx265`；30 帧输出实测源音轨成功复用。
 
 ## 6. 运行人脸复原基线
 
@@ -59,4 +67,4 @@ PyTorch 安装命令需按目标机器选择，参考 [PyTorch 官方安装页](
 .venv\Scripts\python.exe scripts\run_pipeline.py --input path\to\video.mp4 --config configs\face_baseline.yaml --output outputs\face_restored.mp4
 ```
 
-`face_baseline.yaml` 只启用人脸复原，跳过尚未接入的质量分类、全局 SR 和描述模块。该配置默认使用 CPU；CPU 可运行但处理速度取决于视频分辨率和时长。
+`face_baseline.yaml` 只启用人脸复原，跳过全局 SR 和视频描述模块。主路线配置使用固定 SR + 人脸增强 + 视频描述，不包含质量分类。视频脚本现会尝试复用源音轨；需要 FFmpeg/ffprobe 可执行文件在 `PATH` 中。

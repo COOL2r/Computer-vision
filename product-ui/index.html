@@ -43,10 +43,9 @@
             <h1>让视频内容，<em>清晰可见。</em></h1>
             <p>上传视频，选择处理方案，查看增强结果与视频描述。</p>
           </div>
-          <div class="hero-flow" aria-label="四阶段视频处理流程预览">
+          <div class="hero-flow" aria-label="三阶段视频处理流程预览">
             <div class="hero-flow-label"><span class="live-pulse"></span>PIPELINE MAP <b>点节点切换阶段</b></div>
             <div class="hero-flow-track">
-              <button class="flow-node" type="button" data-stage="stageQuality" aria-label="切换质量评估"><i>Q</i><small>QUALITY</small></button><span class="flow-link"></span>
               <button class="flow-node" type="button" data-stage="stageSr" aria-label="切换画质增强"><i>↗</i><small>RESTORE</small></button><span class="flow-link"></span>
               <button class="flow-node" type="button" data-stage="stageFace" aria-label="切换人脸增强"><i>◉</i><small>FACE</small></button><span class="flow-link"></span>
               <button class="flow-node" type="button" data-stage="stageCaption" aria-label="切换视频描述"><i>Aa</i><small>CAPTION</small></button>
@@ -91,28 +90,22 @@
                 <button class="reset-button" id="resetStages">恢复推荐配置 <span>↺</span></button>
               </div>
               <div class="stage-list">
-                <label class="stage-row" for="stageQuality">
-                  <span class="stage-number">01</span><span class="stage-symbol quality-symbol">◉</span>
-                  <span class="stage-copy"><strong>质量评估</strong><small>识别 high / medium / low 质量帧</small></span>
-                  <span class="stage-status planned">接口待接入</span>
-                  <span class="switch-wrap"><input id="stageQuality" type="checkbox"><i class="switch"></i></span>
-                </label>
                 <label class="stage-row" for="stageSr">
-                  <span class="stage-number">02</span><span class="stage-symbol sr-symbol">✣</span>
+                  <span class="stage-number">01</span><span class="stage-symbol sr-symbol">✣</span>
                   <span class="stage-copy"><strong>全局画质增强</strong><small>超分辨率恢复细节与清晰度</small></span>
                   <span class="stage-status planned">接口待接入</span>
                   <span class="switch-wrap"><input id="stageSr" type="checkbox"><i class="switch"></i></span>
                 </label>
                 <label class="stage-row" for="stageFace">
-                  <span class="stage-number">03</span><span class="stage-symbol face-symbol">⌘</span>
+                  <span class="stage-number">02</span><span class="stage-symbol face-symbol">⌘</span>
                   <span class="stage-copy"><strong>人脸检测与复原</strong><small>定位人脸、对齐并增强面部区域</small></span>
                   <span class="stage-status planned">接口待接入</span>
                   <span class="switch-wrap"><input id="stageFace" type="checkbox"><i class="switch"></i></span>
                 </label>
                 <label class="stage-row caption-row" for="stageCaption">
-                  <span class="stage-number">04</span><span class="stage-symbol caption-symbol">Aa</span>
+                  <span class="stage-number">03</span><span class="stage-symbol caption-symbol">Aa</span>
                   <span class="stage-copy"><strong>视频描述</strong><small>按时间顺序概括视频主要内容</small></span>
-                  <span class="stage-status baseline"><i></i>基线已就绪</span>
+                  <span class="stage-status planned">接口待接入</span>
                   <span class="switch-wrap"><input id="stageCaption" type="checkbox" checked><i class="switch"></i></span>
                 </label>
               </div>
@@ -123,8 +116,8 @@
                   <span class="face-config-tag">配置预览</span>
                 </div>
                 <div class="face-options-grid">
-                  <label class="face-field"><span>人脸检测器</span><select id="faceDetector"><option value="retinaface_resnet50">RetinaFace · ResNet50</option><option value="scrfd">SCRFD · 轻量</option></select></label>
-                  <label class="face-field"><span>复原模型</span><select id="faceRestorer"><option value="codeformer">CodeFormer</option><option value="gfpgan">GFPGAN</option></select></label>
+                  <label class="face-field"><span>人脸检测器</span><select id="faceDetector"><option value="retinaface_resnet50">RetinaFace · ResNet50</option><option value="retinaface_mobile0.25">RetinaFace · Mobile</option></select></label>
+                  <label class="face-field"><span>复原模型</span><select id="faceRestorer"><option value="codeformer">CodeFormer</option></select></label>
                 </div>
                 <div class="face-range-row"><label for="faceConfidence">检测置信度</label><strong id="faceConfidenceValue">0.65</strong></div>
                 <input class="range-input face-range" id="faceConfidence" type="range" min="0.30" max="0.95" step="0.05" value="0.65">
@@ -140,7 +133,7 @@
             <section class="panel config-panel">
               <div class="section-title compact-title"><div class="step-badge">03</div><div><h2>运行配置</h2><p>描述基线参数</p></div></div>
               <label class="field-label" for="presetSelect">处理预设</label>
-              <div class="select-shell"><select id="presetSelect"><option value="caption">视频描述基线</option><option value="paper">论文流程（接口预留）</option><option value="custom">自定义流程</option></select><span>⌄</span></div>
+              <div class="select-shell"><select id="presetSelect"><option value="caption">视频描述基线</option><option value="custom">自定义流程</option></select><span>⌄</span></div>
               <div class="field-label field-label-row"><span>抽帧数量上限</span><strong id="frameCountValue">16 帧</strong></div>
               <input class="range-input" id="frameCount" type="range" min="4" max="32" step="1" value="16">
               <div class="range-ends"><span>4 帧</span><span>32 帧</span></div>
@@ -149,7 +142,7 @@
               <div class="range-ends"><span>简洁</span><span>详细</span></div>
               <div class="divider"></div>
               <div class="config-line"><div><span class="config-icon language-icon">文</span><span><strong>输出语言</strong><small>描述文本语言</small></span></div><select id="languageSelect" class="small-select"><option value="zh">中文</option><option value="en">English</option></select></div>
-              <div class="config-line device-line"><div><span class="config-icon device-icon">▣</span><span><strong>推理设备</strong><small>当前环境 CPU · 无 CUDA</small></span></div><span class="device-pill">CPU</span></div>
+              <div class="config-line device-line"><div><span class="config-icon device-icon">▣</span><span><strong>推理设备</strong><small>由本地后端配置</small></span></div><span class="device-pill">后端</span></div>
               <div class="model-card"><div class="model-logo">Q</div><div><strong>Qwen2-VL-2B-Instruct</strong><small>多模态视频描述模型</small></div><span class="model-dot"></span></div>
             </section>
 

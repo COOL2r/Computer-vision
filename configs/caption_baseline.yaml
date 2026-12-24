@@ -1,11 +1,7 @@
 # 可独立运行的视频描述基线。模型首次运行时会从 Hugging Face 下载。
 project:
   name: caption_baseline
-  device: cpu
-
-quality:
-  enabled: false
-  num_patches: 5
+  device: cuda
 
 enhance:
   sr:
@@ -20,6 +16,6 @@ caption:
   enabled: true
   method: qwen2vl
   model_name: Qwen/Qwen2-VL-2B-Instruct
-  max_new_tokens: 96
+  max_new_tokens: 128
   max_frames: 16
   language: zh

@@ -1,7 +1,4 @@
-"""End-to-end orchestration:
-
-    frames -> QualityClassifier -> SuperResolver -> FaceEnhancer -> VideoCaptioner
-"""
+"""End-to-end orchestration: SR -> face restoration -> video captioning."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -13,7 +10,6 @@ from . import io
 from .captioner import VideoCaptioner
 from .config import validate_config
 from .face_enhancer import FaceEnhancer
-from .quality_classifier import QualityClassifier
 from .sr_enhancer import SuperResolver
 
 
@@ -22,9 +18,7 @@ class LQVCPipeline:
 
     def __init__(self, config: dict):
         self.cfg = validate_config(config)
-        self.quality = None
         self.sr = None
-        self.sr_by_quality = None
         self.face = None
         self.captioner = None
         self._build_stages()
@@ -33,23 +27,9 @@ class LQVCPipeline:
         cfg = self.cfg
         device = cfg["project"]["device"]
 
-        if cfg["quality"]["enabled"]:
-            q = cfg["quality"]
-            self.quality = QualityClassifier(
-                weights=q.get("model_path"),
-                device=device,
-                num_patches=q.get("num_patches", 5),
-            )
-
         if cfg["enhance"]["sr"]["enabled"]:
             sr = cfg["enhance"]["sr"]
-            if sr.get("routing", "single") == "quality_group":
-                self.sr_by_quality = {
-                    label: self._build_sr(model_cfg, device)
-                    for label, model_cfg in sr["models"].items()
-                }
-            else:
-                self.sr = self._build_sr(sr, device)
+            self.sr = self._build_sr(sr, device)
 
         if cfg["enhance"]["face"]["enabled"]:
             face = cfg["enhance"]["face"]
@@ -62,7 +42,6 @@ class LQVCPipeline:
                 face_size=face.get("face_size", 512),
                 min_face_size=face.get("min_face_size", 32),
                 device=device,
-                gate_by_quality=face.get("gate_by_quality", True),
                 temporal_smooth=face.get("temporal_smooth", False),
             )
 
@@ -84,31 +63,19 @@ class LQVCPipeline:
             scale=config.get("scale", 2),
             weights=config.get("model_path"),
             device=device,
+            tile=config.get("tile", 400),
+            tile_pad=config.get("tile_pad", 40),
+            fp16=config.get("fp16"),
         )
-
-    def _enhance_by_quality(self, frames, labels):
-        if labels is None or len(labels) != len(frames):
-            raise ValueError("Quality-group SR routing requires one quality label per frame.")
-        unknown = sorted(set(labels) - set(self.sr_by_quality))
-        if unknown:
-            raise ValueError(f"No SR model configured for quality labels: {unknown}")
-        output = [None] * len(frames)
-        for label, resolver in self.sr_by_quality.items():
-            indices = [index for index, value in enumerate(labels) if value == label]
-            if not indices:
-                continue
-            enhanced = resolver.enhance_video([frames[index] for index in indices])
-            if len(enhanced) != len(indices):
-                raise ValueError(f"SR model for '{label}' changed the number of frames.")
-            for index, frame in zip(indices, enhanced):
-                output[index] = frame
-        if any(frame is None for frame in output):
-            raise RuntimeError("Quality-group SR routing left one or more frames unprocessed.")
-        return output
 
     def run(self, video_path, save_path=None, manifest_path=None) -> dict:
         """Run the pipeline and optionally save a JSON execution manifest."""
-        video_path = Path(video_path)
+        video_path = Path(video_path).expanduser().resolve()
+        if not video_path.is_file():
+            raise FileNotFoundError(f"Input video does not exist: {video_path}")
+        save_path = Path(save_path).expanduser().resolve() if save_path is not None else None
+        if save_path == video_path:
+            raise ValueError("Input and output video paths must be different.")
         run_id = uuid4().hex
         started_at = datetime.now(timezone.utc).isoformat()
         manifest = {
@@ -116,7 +83,7 @@ class LQVCPipeline:
             "status": "running",
             "started_at": started_at,
             "input": str(video_path.resolve()),
-            "output": str(Path(save_path).resolve()) if save_path else None,
+            "output": str(save_path) if save_path else None,
             "config": self.cfg,
             "stages": {},
         }
@@ -127,6 +94,10 @@ class LQVCPipeline:
                 )
             else:
                 manifest_path = Path("outputs") / "run-manifests" / f"{run_id}.json"
+        else:
+            manifest_path = Path(manifest_path).expanduser().resolve()
+        if manifest_path in {video_path, save_path}:
+            raise ValueError("Manifest path must differ from input and output paths.")
 
         def run_stage(name, action):
             stage_start = perf_counter()
@@ -149,41 +120,42 @@ class LQVCPipeline:
             metadata = run_stage("video_probe", lambda: io.probe_video(video_path))
             frames, fps = run_stage("video_decode", lambda: io.read_frames(video_path))
             decoded_frame_count = len(frames)
-            labels = None
-            if self.quality is not None:
-                labels = run_stage("quality", lambda: self.quality.classify_video(frames))
-                if len(labels) != len(frames):
-                    raise ValueError("Quality classifier returned a different number of labels than frames.")
-            if self.sr is not None or self.sr_by_quality is not None:
-                if self.sr_by_quality is not None:
-                    frames = run_stage("super_resolution", lambda: self._enhance_by_quality(frames, labels))
-                else:
-                    frames = run_stage("super_resolution", lambda: self.sr.enhance_video(frames))
+            if self.sr is not None:
+                frames = run_stage("super_resolution", lambda: self.sr.enhance_video(frames))
                 if len(frames) != decoded_frame_count:
                     raise ValueError("Super-resolution stage changed the number of video frames.")
             if self.face is not None:
-                if labels is not None and len(labels) != len(frames):
-                    raise ValueError("Face enhancement requires one quality label per frame.")
                 frames = run_stage("face_enhancement", lambda: self.face.enhance_video(
-                    frames, quality_labels=labels
+                    frames
                 ))
+            if save_path is not None:
+                output_audio = run_stage(
+                    "video_encode",
+                    lambda: io.write_video_with_source_audio(
+                        frames, fps, video_path, save_path
+                    ),
+                )
+                manifest["audio_status"] = output_audio["audio_status"]
+                manifest["source_audio_preserved"] = output_audio["source_audio_preserved"]
+            manifest["video_metadata"] = metadata
+            manifest["frame_count_out"] = len(frames)
             caption = run_stage(
                 "caption",
                 lambda: self.captioner.caption(frames, fps) if self.captioner is not None else "",
             )
-            if save_path is not None:
-                run_stage("video_encode", lambda: io.write_video(frames, fps, save_path))
 
             manifest["status"] = "succeeded"
-            manifest["video_metadata"] = metadata
-            manifest["frame_count_out"] = len(frames)
             manifest["completed_at"] = datetime.now(timezone.utc).isoformat()
-            result = {"caption": caption, "frame_quality": labels, "run_id": run_id}
+            result = {"caption": caption, "run_id": run_id}
             if manifest_path is not None:
                 result["manifest_path"] = str(io.write_manifest(manifest, manifest_path))
             return result
         except Exception as exc:
-            manifest["status"] = "failed"
+            caption_failed_after_encode = (
+                manifest["stages"].get("caption", {}).get("status") == "failed"
+                and manifest["stages"].get("video_encode", {}).get("status") == "succeeded"
+            )
+            manifest["status"] = "partial" if caption_failed_after_encode else "failed"
             manifest["error"] = f"{type(exc).__name__}: {exc}"
             manifest["completed_at"] = datetime.now(timezone.utc).isoformat()
             if manifest_path is not None:

@@ -9,7 +9,6 @@ The UI is an independent static frontend. It calls a future backend under `/api/
   "api_version": "1.0",
   "service_status": "ready",
   "stages": {
-    "quality": {"available": false, "methods": []},
     "super_resolution": {"available": false, "methods": []},
     "face_enhancement": {"available": false, "methods": []},
     "caption": {"available": true, "methods": ["qwen2vl"]}
@@ -30,7 +29,7 @@ Multipart form data: `video` (file) and `config` (JSON string).
 }
 ```
 
-The UI config currently contains `preset`, `stages` (`quality`, `super_resolution`, `face_enhancement`, `caption`), caption parameters (`max_frames`, `max_new_tokens`, `language`) and face parameters (`detector`, `restorer`, `confidence_threshold`, `fidelity`). The backend should validate all values independently. Face processing here means detection/alignment/restoration; identity recognition is out of scope.
+The UI config currently contains `preset`, `stages` (`super_resolution`, `face_enhancement`, `caption`), caption parameters (`max_frames`, `max_new_tokens`, `language`) and face parameters (`detector`, `restorer`, `confidence_threshold`, `fidelity`). Quality classification is a future optional extension and is not part of API v1. The backend should validate all values independently. Face processing here means detection/alignment/restoration; identity recognition is out of scope.
 
 ## `GET /jobs/{job_id}`
 

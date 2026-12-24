@@ -15,6 +15,11 @@ def validate_config(config: dict) -> dict:
     """Validate the pipeline's required structure and common parameter ranges."""
     if not isinstance(config, Mapping):
         raise ConfigError("Configuration root must be a mapping.")
+    if "quality" in config:
+        raise ConfigError(
+            "The quality-classification stage was removed from the main project; "
+            "remove the top-level 'quality' section from this config."
+        )
 
     def section(parent, key, path):
         value = parent.get(key)
@@ -26,40 +31,33 @@ def validate_config(config: dict) -> dict:
     device = project.get("device")
     if not isinstance(device, str) or not device.strip():
         raise ConfigError("project.device must be a non-empty string.")
+    if device not in {"cpu", "cuda"} and not (
+        device.startswith("cuda:") and device[5:].isdigit()
+    ):
+        raise ConfigError("project.device must be 'cpu', 'cuda', or a CUDA device such as 'cuda:0'.")
 
-    quality = section(config, "quality", "quality")
     enhance = section(config, "enhance", "enhance")
     sr = section(enhance, "sr", "enhance.sr")
     face = section(enhance, "face", "enhance.face")
     caption = section(config, "caption", "caption")
 
-    for path, stage in (("quality", quality), ("enhance.sr", sr),
-                        ("enhance.face", face), ("caption", caption)):
+    for path, stage in (("enhance.sr", sr), ("enhance.face", face), ("caption", caption)):
         if not isinstance(stage.get("enabled"), bool):
             raise ConfigError(f"{path}.enabled must be a boolean.")
 
-    if quality["enabled"]:
-        patches = quality.get("num_patches", 5)
-        if not isinstance(patches, int) or isinstance(patches, bool) or patches < 1:
-            raise ConfigError("quality.num_patches must be a positive integer.")
-
     if sr["enabled"]:
-        routing = sr.get("routing", "single")
-        if routing not in {"single", "quality_group"}:
-            raise ConfigError("enhance.sr.routing must be 'single' or 'quality_group'.")
-        if routing == "single":
-            _validate_sr_model(sr, "enhance.sr")
-        else:
-            if not quality["enabled"]:
-                raise ConfigError("Quality-group SR routing requires quality.enabled=true.")
-            models = sr.get("models")
-            if not isinstance(models, Mapping):
-                raise ConfigError("enhance.sr.models must define high, medium, and low models.")
-            for label in ("high", "medium", "low"):
-                _validate_sr_model(section(models, label, f"enhance.sr.models.{label}"),
-                                   f"enhance.sr.models.{label}")
+        if sr.get("routing", "single") != "single" or "models" in sr:
+            raise ConfigError(
+                "Only single-model SR is implemented; quality-group SR routing was removed."
+            )
+        _validate_sr_model(sr, "enhance.sr")
 
     if face["enabled"]:
+        if "gate_by_quality" in face:
+            raise ConfigError(
+                "enhance.face.gate_by_quality was removed with quality classification; "
+                "remove this option."
+            )
         if face.get("method") != "codeformer":
             raise ConfigError("enhance.face.method must be 'codeformer'.")
         weight = face.get("weight", 0.7)
@@ -84,9 +82,6 @@ def validate_config(config: dict) -> dict:
         model_path = face.get("model_path", "weights/CodeFormer/codeformer.pth")
         if not isinstance(model_path, str) or not model_path.strip():
             raise ConfigError("enhance.face.model_path must be a non-empty path.")
-        gate_by_quality = face.get("gate_by_quality", True)
-        if not isinstance(gate_by_quality, bool):
-            raise ConfigError("enhance.face.gate_by_quality must be a boolean.")
         temporal_smooth = face.get("temporal_smooth", False)
         if not isinstance(temporal_smooth, bool):
             raise ConfigError("enhance.face.temporal_smooth must be a boolean.")
@@ -94,8 +89,11 @@ def validate_config(config: dict) -> dict:
             raise ConfigError("enhance.face.temporal_smooth is not implemented yet; set it to false.")
 
     if caption["enabled"]:
-        if caption.get("method") not in {"qwen2vl", "videollama2", "s2vt", "clip4caption"}:
-            raise ConfigError("caption.method is missing or unsupported.")
+        if caption.get("method") != "qwen2vl":
+            raise ConfigError("caption.method must be 'qwen2vl'; other captioners are not implemented.")
+        model_name = caption.get("model_name")
+        if model_name is not None and (not isinstance(model_name, str) or not model_name.strip()):
+            raise ConfigError("caption.model_name must be a non-empty model identifier.")
         tokens = caption.get("max_new_tokens", 64)
         if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens < 1:
             raise ConfigError("caption.max_new_tokens must be a positive integer.")
@@ -107,11 +105,26 @@ def validate_config(config: dict) -> dict:
 
 
 def _validate_sr_model(model, path):
-    if model.get("method") not in {"realesrgan", "realviformer", "basicvsrpp", "erbn"}:
-        raise ConfigError(f"{path}.method is missing or unsupported.")
+    method = model.get("method")
+    if method != "realesrgan":
+        raise ConfigError(f"{path}.method must be 'realesrgan'; other SR models are not implemented.")
     scale = model.get("scale", 2)
     if not isinstance(scale, int) or isinstance(scale, bool) or scale < 1:
         raise ConfigError(f"{path}.scale must be a positive integer.")
+    if method == "realesrgan" and scale != 2:
+        raise ConfigError(f"{path}.scale must be 2 for RealESRGAN_x2plus.")
+    tile = model.get("tile", 400)
+    if not isinstance(tile, int) or isinstance(tile, bool) or tile < 0:
+        raise ConfigError(f"{path}.tile must be a non-negative integer.")
+    tile_pad = model.get("tile_pad", 40)
+    if not isinstance(tile_pad, int) or isinstance(tile_pad, bool) or tile_pad < 0:
+        raise ConfigError(f"{path}.tile_pad must be a non-negative integer.")
+    fp16 = model.get("fp16")
+    if fp16 is not None and not isinstance(fp16, bool):
+        raise ConfigError(f"{path}.fp16 must be a boolean when provided.")
+    model_path = model.get("model_path")
+    if model_path is not None and (not isinstance(model_path, str) or not model_path.strip()):
+        raise ConfigError(f"{path}.model_path must be a non-empty path when provided.")
 
 
 def load_config(path) -> dict:

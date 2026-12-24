@@ -31,7 +31,6 @@ class FaceEnhancer:
         face_size=512,
         min_face_size=32,
         device="cuda",
-        gate_by_quality=True,
         temporal_smooth=False,
     ):
         if method not in self.SUPPORTED_METHODS:
@@ -62,7 +61,6 @@ class FaceEnhancer:
         self.face_size = face_size
         self.min_face_size = min_face_size
         self.device_name = str(device)
-        self.gate_by_quality = bool(gate_by_quality)
         self._lock = RLock()
 
         if not self.model_path.is_absolute() and not self.model_path.exists():
@@ -110,6 +108,8 @@ class FaceEnhancer:
         self._normalize = normalize
 
         self.device = torch.device(self.device_name)
+        if self.device.type not in {"cuda", "cpu"}:
+            raise ValueError("Face restoration supports CUDA and CPU devices only.")
         if self.device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError(
                 f"Configured face device '{self.device}' is unavailable. "
@@ -157,16 +157,6 @@ class FaceEnhancer:
                 )
             finally:
                 torch.load = original_torch_load
-
-    def _should_run(self, quality_label) -> bool:
-        if not self.gate_by_quality or quality_label is None:
-            return True
-        if not isinstance(quality_label, str):
-            raise ValueError("quality labels must be strings: high, medium, or low.")
-        label = quality_label.casefold()
-        if label not in {"high", "medium", "low"}:
-            raise ValueError(f"Unsupported quality label: {quality_label!r}")
-        return label in {"low", "medium"}
 
     @staticmethod
     def _validate_frame(frame_bgr):
@@ -256,19 +246,7 @@ class FaceEnhancer:
                 raise RuntimeError("CodeFormer compositing returned an invalid frame shape.")
             return np.ascontiguousarray(restored_frame, dtype=np.uint8)
 
-    def enhance_video(self, frames, quality_labels=None):
+    def enhance_video(self, frames):
         """Apply CodeFormer to a frame iterable, preserving frame count."""
         frame_list = list(frames)
-        labels = None if quality_labels is None else list(quality_labels)
-        if labels is not None and len(labels) != len(frame_list):
-            raise ValueError("quality_labels must contain exactly one label per frame.")
-
-        output = []
-        for index, frame in enumerate(frame_list):
-            label = labels[index] if labels is not None else None
-            if self._should_run(label):
-                output.append(self.enhance_frame(frame))
-            else:
-                self._validate_frame(frame)
-                output.append(frame.copy())
-        return output
+        return [self.enhance_frame(frame) for frame in frame_list]

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,8 +24,6 @@ def main():
     result = pipeline.run(args.input, save_path=args.output, manifest_path=args.manifest)
 
     print("caption:", result["caption"])
-    if result["frame_quality"]:
-        print("quality:", dict(Counter(result["frame_quality"])))
     print("output:", args.output)
     if result.get("manifest_path"):
         print("manifest:", result["manifest_path"])

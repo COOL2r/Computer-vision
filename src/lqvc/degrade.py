@@ -8,6 +8,9 @@ QP 0 is HEVC lossless mode (highest quality).
 from __future__ import annotations
 
 import subprocess
+import math
+import shutil
+from functools import lru_cache
 from pathlib import Path
 
 CONDITIONS = {
@@ -20,20 +23,41 @@ CONDITIONS = {
 }
 
 
-def has_ffmpeg() -> bool:
+@lru_cache(maxsize=1)
+def has_libx265() -> bool:
+    executable = shutil.which("ffmpeg")
+    if executable is None:
+        return False
     try:
-        subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True)
-        return True
-    except (OSError, subprocess.CalledProcessError):
+        result = subprocess.run(
+            [executable, "-hide_banner", "-encoders"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return "libx265" in (result.stdout + result.stderr)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return False
 
 
 def degrade_video(src, dst, qp: int = 0, scale: float = 1.0) -> Path:
     """Compress `src` with HEVC at constant QP, optionally down-sampling first."""
-    src, dst = Path(src), Path(dst)
+    src, dst = Path(src).expanduser().resolve(), Path(dst).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Source video does not exist: {src}")
+    if src == dst:
+        raise ValueError("Source and degraded output paths must be different.")
+    if not isinstance(qp, int) or isinstance(qp, bool) or not 0 <= qp <= 51:
+        raise ValueError("qp must be an integer from 0 through 51.")
+    if (not isinstance(scale, (int, float)) or isinstance(scale, bool)
+            or not math.isfinite(scale) or not 0 < scale <= 1):
+        raise ValueError("scale must be a finite number greater than 0 and at most 1.")
+    if not has_libx265():
+        raise RuntimeError("FFmpeg with the libx265 encoder is required for HEVC degradation.")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src)]
+    cmd = [shutil.which("ffmpeg"), "-y", "-loglevel", "error", "-i", str(src)]
     if scale != 1.0:
         cmd += ["-vf", f"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2"]
     params = "lossless=1" if qp == 0 else f"qp={qp}"

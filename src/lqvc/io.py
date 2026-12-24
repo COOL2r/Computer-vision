@@ -2,24 +2,36 @@
 from __future__ import annotations
 
 import json
+import math
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 
 def probe_video(path):
     """Return basic video metadata without decoding the full stream."""
     import cv2
 
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Video does not exist: {path}")
     cap = cv2.VideoCapture(str(path))
     try:
         if not cap.isOpened():
             raise FileNotFoundError(f"Cannot open video: {path}")
-        fps = float(cap.get(cv2.CAP_PROP_FPS))
-        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        if fps <= 0:
-            fps = 30.0
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS))
+        raw_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        raw_width = float(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        raw_height = float(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = raw_fps if math.isfinite(raw_fps) and raw_fps > 0 else 30.0
+        count = int(raw_count) if math.isfinite(raw_count) and raw_count > 0 else 0
+        width = int(raw_width) if math.isfinite(raw_width) and raw_width > 0 else 0
+        height = int(raw_height) if math.isfinite(raw_height) and raw_height > 0 else 0
+        if width < 1 or height < 1:
+            raise RuntimeError(f"Video reports invalid dimensions: {path}")
         return {
             "fps": fps,
             "frame_count": count,
@@ -35,12 +47,16 @@ def read_frames(path):
     """Return (frames_bgr, fps)."""
     import cv2
 
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Video does not exist: {path}")
     cap = cv2.VideoCapture(str(path))
     frames = []
     try:
         if not cap.isOpened():
             raise FileNotFoundError(f"Cannot open video: {path}")
-        fps = float(cap.get(cv2.CAP_PROP_FPS)) or 30.0
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS))
+        fps = raw_fps if math.isfinite(raw_fps) and raw_fps > 0 else 30.0
         while True:
             ok, frame = cap.read()
             if not ok:
@@ -55,32 +71,158 @@ def read_frames(path):
 
 def write_video(frames, fps, path):
     import cv2
+    import numpy as np
 
     path = Path(path)
     if len(frames) == 0:
         raise ValueError("Cannot write a video with no frames.")
-    if fps <= 0:
+    if not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"fps must be positive, got {fps}.")
+    first = frames[0]
+    if not isinstance(first, np.ndarray) or first.ndim != 3 or first.shape[2] != 3:
+        raise ValueError("Frames must be 3-channel BGR NumPy images.")
+    if first.dtype != np.uint8:
+        raise ValueError("Frames must use uint8 pixel values in [0, 255].")
+    h, w = first.shape[:2]
+    if h < 1 or w < 1:
+        raise ValueError("Frames cannot be empty.")
     path.parent.mkdir(parents=True, exist_ok=True)
-    h, w = frames[0].shape[:2]
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    temporary = path.with_name(f"{path.stem}.{uuid4().hex}.partial{path.suffix}")
+    writer = cv2.VideoWriter(
+        str(temporary), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h)
+    )
     try:
         if not writer.isOpened():
-            raise OSError(f"Cannot open video writer for: {path}")
+            raise OSError(f"Cannot open video writer for: {temporary}")
         for index, frame in enumerate(frames):
-            if frame is None or frame.ndim != 3 or frame.shape[2] != 3:
-                raise ValueError(f"Frame {index} must be a 3-channel image.")
+            if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3:
+                raise ValueError(f"Frame {index} must be a 3-channel BGR NumPy image.")
+            if frame.dtype != np.uint8:
+                raise ValueError(f"Frame {index} must use uint8 pixel values.")
             if frame.shape[:2] != (h, w):
                 raise ValueError(
                     f"Frame {index} has size {frame.shape[1]}x{frame.shape[0]}, "
                     f"expected {w}x{h}."
                 )
-            writer.write(frame)
+            writer.write(np.ascontiguousarray(frame))
+    except BaseException:
+        writer.release()
+        temporary.unlink(missing_ok=True)
+        raise
     finally:
         writer.release()
-    if not path.exists() or path.stat().st_size == 0:
+    if not temporary.exists() or temporary.stat().st_size == 0:
+        temporary.unlink(missing_ok=True)
         raise OSError(f"Video writer produced no output: {path}")
+    try:
+        os.replace(temporary, path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
     return path
+
+
+def has_audio_stream(path):
+    """Return whether the first audio stream exists, using ffprobe."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Video does not exist: {path}")
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        raise RuntimeError(
+            "FFprobe is required to inspect source audio. Install FFmpeg (including ffprobe) "
+            "or use a video-only workflow."
+        )
+    try:
+        result = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=index", "-of", "csv=p=0", str(path),
+            ],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not inspect audio streams in {path}: {exc}") from exc
+    if result.returncode != 0:
+        details = result.stderr.strip() or f"ffprobe exited with {result.returncode}"
+        raise RuntimeError(f"Could not inspect audio streams in {path}: {details}")
+    return bool(result.stdout.strip())
+
+
+def mux_source_audio(source_video, video_only_path, output_path):
+    """Copy the source audio into a processed video and atomically finalize it.
+
+    The processed video stream is copied without re-encoding. Source audio is
+    encoded to AAC and truncated at the end of the processed video. When the
+    source has no audio, the video-only file is atomically moved to output.
+    """
+    source_video = Path(source_video).expanduser().resolve()
+    video_only_path = Path(video_only_path).expanduser().resolve()
+    output_path = Path(output_path).expanduser().resolve()
+    if not source_video.is_file():
+        raise FileNotFoundError(f"Source video does not exist: {source_video}")
+    if not video_only_path.is_file() or video_only_path.stat().st_size == 0:
+        raise FileNotFoundError(f"Processed video is missing or empty: {video_only_path}")
+    if len({source_video, video_only_path, output_path}) != 3:
+        raise ValueError("Source, intermediate, and output video paths must be different.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    source_has_audio = has_audio_stream(source_video)
+    if not source_has_audio:
+        os.replace(video_only_path, output_path)
+        return {"audio_status": "no_source_audio", "source_audio_preserved": False}
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError(
+            "Source video contains audio, but FFmpeg is not installed. Install FFmpeg "
+            "to preserve audio, or choose a video-only workflow."
+        )
+
+    temporary = output_path.with_name(
+        f"{output_path.stem}.{uuid4().hex}.partial{output_path.suffix}"
+    )
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-i", str(video_only_path), "-i", str(source_video),
+        "-map", "0:v:0", "-map", "1:a:0?",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+    ]
+    if output_path.suffix.lower() in {".mp4", ".m4v", ".mov"}:
+        command += ["-movflags", "+faststart"]
+    command.append(str(temporary))
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=3600, check=False,
+        )
+        if result.returncode != 0:
+            details = result.stderr.strip() or f"ffmpeg exited with {result.returncode}"
+            raise RuntimeError(f"FFmpeg audio mux failed: {details}")
+        if not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError("FFmpeg audio mux produced no output file.")
+        if not has_audio_stream(temporary):
+            raise RuntimeError("FFmpeg output is missing the expected audio stream.")
+        os.replace(temporary, output_path)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        temporary.unlink(missing_ok=True)
+        raise
+    video_only_path.unlink(missing_ok=True)
+    return {"audio_status": "preserved", "source_audio_preserved": True}
+
+
+def write_video_with_source_audio(frames, fps, source_video, output_path):
+    """Write enhanced frames and preserve source audio when present."""
+    output_path = Path(output_path).expanduser().resolve()
+    video_only_path = output_path.with_name(
+        f"{output_path.stem}.{uuid4().hex}.video-only{output_path.suffix}"
+    )
+    try:
+        write_video(frames, fps, video_only_path)
+        audio_result = mux_source_audio(source_video, video_only_path, output_path)
+    except BaseException:
+        video_only_path.unlink(missing_ok=True)
+        raise
+    return {"path": output_path, **audio_result}
 
 
 def write_manifest(manifest, path):
@@ -90,7 +232,12 @@ def write_manifest(manifest, path):
     with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
                             suffix=".tmp", delete=False) as handle:
         temporary = Path(handle.name)
-        json.dump(manifest, handle, ensure_ascii=False, indent=2, default=str)
-        handle.write("\n")
-    temporary.replace(path)
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, ensure_ascii=False, indent=2, default=str)
+            handle.write("\n")
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return path
