@@ -55,7 +55,7 @@
 
         <div class="preview-banner" id="previewBanner">
           <span class="banner-icon">i</span>
-          <div><strong>前端预览模式</strong><span id="bannerText">任务 API 尚未连接。你可以先选择视频和调整参数，接入后端后即可提交处理。</span></div>
+          <div><strong>本地推理服务</strong><span id="bannerText">正在连接本机处理服务…</span></div>
           <button class="text-button" id="dismissBanner" aria-label="关闭提示">×</button>
         </div>
 
@@ -80,7 +80,38 @@
                 <span class="file-ready"><i></i>已选择</span>
                 <button class="remove-file" id="removeFile" aria-label="移除视频">×</button>
               </div>
-              <div class="upload-foot"><span class="shield-icon">◇</span>文件仅在本地选择，不会上传到云端</div>
+              <section class="clip-selector hidden" id="clipSelector" aria-label="视频区间选择">
+                <div class="clip-heading">
+                  <div><strong>截取处理区间</strong><span>拖动两侧手柄，自由选择任意位置</span></div>
+                  <span class="clip-duration" id="clipDuration">全片 00:00</span>
+                </div>
+                <div class="clip-preview">
+                  <video id="clipPreview" playsinline preload="metadata"></video>
+                  <div class="clip-preview-time" id="previewTime">00:00.000</div>
+                </div>
+                <div class="clip-controls">
+                  <div class="clip-selected-label"><span>处理范围</span><strong id="selectedRangeLabel">00:00.000 — 00:00.000</strong></div>
+                  <div class="clip-actions">
+                    <button class="clip-action" id="playSelection" type="button" aria-label="播放所选区间">▶ 播放选段</button>
+                    <button class="clip-action" id="markSingleFrame" type="button" aria-label="只选择当前帧">▣ 只选当前帧</button>
+                    <button class="clip-action" id="selectFullVideo" type="button">全片</button>
+                  </div>
+                </div>
+                <div class="clip-timeline" id="clipTimeline" aria-label="拖动选择视频起止时间">
+                  <div class="clip-track"></div>
+                  <div class="clip-selected-track" id="selectedTrack"></div>
+                  <div class="clip-playhead" id="clipPlayhead"></div>
+                  <input class="clip-handle clip-handle-start" id="clipStartRange" type="range" min="0" max="1" step="0.001" value="0" aria-label="片段起始时间">
+                  <input class="clip-handle clip-handle-end" id="clipEndRange" type="range" min="0" max="1" step="0.001" value="1" aria-label="片段结束时间">
+                </div>
+                <div class="clip-time-row">
+                  <label>起点 <input id="clipStartInput" type="number" min="0" step="0.001" value="0" aria-label="起点秒数"><span>秒</span></label>
+                  <span id="timelineDuration">00:00.000</span>
+                  <label>终点 <input id="clipEndInput" type="number" min="0" step="0.001" value="0" aria-label="终点秒数"><span>秒</span></label>
+                </div>
+                <div class="clip-tip"><span>↔</span>起点和终点可以重合；重合时表示仅处理该位置的一帧。</div>
+              </section>
+              <div class="upload-foot"><span class="shield-icon">◇</span>文件只发送到本机后端，不会上传到云端</div>
             </section>
 
             <section class="panel workflow-panel">
@@ -125,7 +156,7 @@
                 <input class="range-input face-range fidelity-range" id="faceFidelity" type="range" min="0.30" max="1.00" step="0.05" value="0.70">
                 <div class="face-config-foot"><span>↗</span>仅处理人脸区域；当前为界面配置，不输出身份信息。</div>
               </section>
-              <div class="workflow-note"><span>✦</span><span>当前前端仅保留阶段选择与参数接口，实际推理由后续后端接入。</span></div>
+              <div class="workflow-note"><span>✦</span><span>选中阶段由本地 API 调度，GPU 任务按队列串行处理。</span></div>
             </section>
           </div>
 
@@ -148,9 +179,9 @@
 
             <section class="run-card">
               <div class="run-card-top"><span class="run-spark">✦</span><span>准备就绪</span><span class="run-card-line"></span></div>
-              <div class="run-summary"><span id="summaryStages">1 个阶段</span><b>·</b><span id="summaryFrames">16 帧抽样</span><b>·</b><span id="summaryLang">中文</span></div>
+              <div class="run-summary"><span id="summaryStages">1 个阶段</span><b>·</b><span id="summaryFrames">16 帧抽样</span><b>·</b><span id="summaryClip">整段视频</span><b>·</b><span id="summaryLang">中文</span></div>
               <button class="run-button" id="runButton" type="button"><span>创建处理任务</span><b>↗</b></button>
-              <div class="run-hint"><span>⌁</span>接入后端后可提交实际推理任务</div>
+              <div class="run-hint"><span>⌁</span>视频上传到本机队列，按当前区间与参数执行</div>
             </section>
           </aside>
         </div>
@@ -158,8 +189,9 @@
         <section class="recent-section" id="jobs">
           <div class="recent-heading"><div><h2>最近任务</h2><p>本机会话中的处理记录</p></div><button class="view-all" id="viewJobs">查看全部 <span>→</span></button></div>
           <div class="empty-state"><div class="empty-illustration"><div class="empty-sheet sheet-back"></div><div class="empty-sheet sheet-front"><span>···</span><i></i><i></i></div><div class="empty-clock">◷</div></div><strong>还没有处理记录</strong><span>选择一个视频，开始你的第一次分析</span></div>
+          <div class="job-list hidden" id="jobList" aria-live="polite"></div>
         </section>
-        <footer class="page-footer"><span>清晰视界 · 本地视频实验台</span><span>前端独立预览版 <i>•</i> API v1 接口预留</span></footer>
+        <footer class="page-footer"><span>清晰视界 · 本地视频实验台</span><span>GPU 视频处理 <i>•</i> API v1</span></footer>
       </div>
     </main>
   </div>

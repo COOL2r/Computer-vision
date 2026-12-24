@@ -38,6 +38,10 @@ def main() -> int:
                         help="override the caption token budget")
     parser.add_argument("--frame-step", type=int, default=1,
                         help="process every Nth source frame")
+    parser.add_argument("--start-frame", type=int, default=0,
+                        help="zero-based first source frame to process (inclusive)")
+    parser.add_argument("--end-frame", type=int, default=None,
+                        help="zero-based last source frame to process (inclusive)")
     parser.add_argument("--max-frames", type=int, default=30,
                         help="maximum number of processed frames; default 30")
     parser.add_argument("--all-frames", action="store_true",
@@ -47,6 +51,8 @@ def main() -> int:
 
     if min(args.frame_step, args.max_frames, args.progress_interval) < 1:
         raise ValueError("frame-step, max-frames, and progress-interval must be positive.")
+    if args.start_frame < 0 or (args.end_frame is not None and args.end_frame < args.start_frame):
+        raise ValueError("start-frame must be non-negative and end-frame must be >= start-frame.")
 
     input_path = Path(args.input).expanduser().resolve()
     output_path = Path(args.output).expanduser().resolve()
@@ -109,6 +115,11 @@ def main() -> int:
             "processing_mode": "full_video" if args.all_frames else "bounded_preview",
             "frame_step": args.frame_step,
             "frame_limit": None if args.all_frames else args.max_frames,
+            "selection": {
+                "start_frame": args.start_frame,
+                "end_frame": args.end_frame,
+                "end_frame_inclusive": True,
+            },
             "stages": {
                 "failed_stage": stage,
                 "frames_processed": processed_frames,
@@ -175,7 +186,36 @@ def main() -> int:
         raise exc
     width, height = int(raw_width), int(raw_height)
 
-    available = (source_count + args.frame_step - 1) // args.frame_step if source_count else None
+    if source_count and args.start_frame >= source_count:
+        capture.release()
+        exc = ValueError(f"start-frame {args.start_frame} is outside the {source_count}-frame video.")
+        save_failure_manifest("video_range", exc, input_metadata={
+            "fps": source_fps, "frame_count": source_count, "width": width, "height": height,
+        })
+        raise exc
+    if source_count and args.end_frame is not None and args.end_frame >= source_count:
+        capture.release()
+        exc = ValueError(f"end-frame {args.end_frame} is outside the {source_count}-frame video.")
+        save_failure_manifest("video_range", exc, input_metadata={
+            "fps": source_fps, "frame_count": source_count, "width": width, "height": height,
+        })
+        raise exc
+    try:
+        io.seek_video_frame(capture, args.start_frame)
+    except BaseException as exc:
+        capture.release()
+        save_failure_manifest("video_seek", exc, input_metadata={
+            "fps": source_fps, "frame_count": source_count, "width": width, "height": height,
+        })
+        raise
+
+    range_end = args.end_frame if args.end_frame is not None else (
+        source_count - 1 if source_count else None
+    )
+    available = (
+        (range_end - args.start_frame) // args.frame_step + 1
+        if range_end is not None else None
+    )
     target_frames = available if args.all_frames else (
         min(args.max_frames, available) if available is not None else args.max_frames
     )
@@ -204,17 +244,19 @@ def main() -> int:
         save_failure_manifest("video_writer", exc)
         raise exc
 
-    frame_index = 0
+    frame_index = args.start_frame
+    last_processed_frame = None
     processed = 0
     sr_seconds = 0.0
     face_seconds = 0.0
     started = perf_counter()
     try:
-        while args.all_frames or processed < args.max_frames:
+        while ((range_end is None or frame_index <= range_end)
+               and (args.all_frames or processed < args.max_frames)):
             ok, frame = capture.read()
             if not ok:
                 break
-            if frame_index % args.frame_step == 0:
+            if (frame_index - args.start_frame) % args.frame_step == 0:
                 stage_start = perf_counter()
                 sr_frame = resolver.enhance_frame(frame)
                 sr_seconds += perf_counter() - stage_start
@@ -237,6 +279,7 @@ def main() -> int:
                     caption_timestamps.append(frame_index / source_fps)
                 writer.write(restored)
                 processed += 1
+                last_processed_frame = frame_index
                 if processed % args.progress_interval == 0:
                     elapsed = perf_counter() - started
                     rate = processed / elapsed if elapsed else 0.0
@@ -274,8 +317,15 @@ def main() -> int:
         exc = RuntimeError("SR + CodeFormer preview produced no output frames.")
         save_failure_manifest("video_encode", exc, processed)
         raise exc
+    audio_duration = processed / output_fps
+    if range_end is not None:
+        audio_duration = min(audio_duration, (range_end - args.start_frame + 1) / source_fps)
     try:
-        audio_result = io.mux_source_audio(input_path, partial_path, output_path)
+        audio_result = io.mux_source_audio(
+            input_path, partial_path, output_path,
+            audio_start_seconds=args.start_frame / source_fps,
+            audio_duration_seconds=audio_duration,
+        )
     except BaseException as exc:
         partial_path.unlink(missing_ok=True)
         save_failure_manifest(
@@ -334,7 +384,15 @@ def main() -> int:
         },
         "config_path": str(Path(args.config).resolve()),
         "device": str(device),
-        "processing_mode": "full_video" if args.all_frames else "bounded_preview",
+        "processing_mode": "selected_range_full" if args.all_frames else "selected_range_preview",
+        "selection": {
+            "start_frame": args.start_frame,
+            "requested_end_frame": args.end_frame,
+            "effective_end_frame": range_end,
+            "last_processed_frame": last_processed_frame,
+            "end_frame_inclusive": True,
+            "processed_frames": processed,
+        },
         "frame_step": args.frame_step,
         "frame_limit": None if args.all_frames else args.max_frames,
         "stages": {

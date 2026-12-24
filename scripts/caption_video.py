@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from lqvc.captioner import VideoCaptioner  # noqa: E402
 from lqvc.config import load_config  # noqa: E402
+from lqvc import io  # noqa: E402
 
 
 def main() -> int:
@@ -29,6 +30,10 @@ def main() -> int:
     parser.add_argument("--max-new-tokens", type=int, default=None)
     parser.add_argument("--max-frames", type=int, default=None,
                         help="maximum uniformly sampled frames; defaults to caption.max_frames")
+    parser.add_argument("--start-frame", type=int, default=0,
+                        help="zero-based first source frame to sample (inclusive)")
+    parser.add_argument("--end-frame", type=int, default=None,
+                        help="zero-based last source frame to sample (inclusive)")
     args = parser.parse_args()
 
     input_path = Path(args.input).expanduser().resolve()
@@ -63,6 +68,8 @@ def main() -> int:
     )
     if max_new_tokens < 1:
         raise ValueError("max-new-tokens must be a positive integer.")
+    if args.start_frame < 0 or (args.end_frame is not None and args.end_frame < args.start_frame):
+        raise ValueError("start-frame must be non-negative and end-frame must be >= start-frame.")
     device = args.device or config["project"]["device"]
 
     capture = cv2.VideoCapture(str(input_path))
@@ -77,23 +84,36 @@ def main() -> int:
         int(raw_frame_count)
         if math.isfinite(raw_frame_count) and raw_frame_count > 0 else 0
     )
+    if frame_count and args.start_frame >= frame_count:
+        capture.release()
+        raise ValueError(f"start-frame {args.start_frame} is outside the {frame_count}-frame video.")
+    if frame_count and args.end_frame is not None and args.end_frame >= frame_count:
+        capture.release()
+        raise ValueError(f"end-frame {args.end_frame} is outside the {frame_count}-frame video.")
+    range_end = args.end_frame if args.end_frame is not None else (
+        frame_count - 1 if frame_count else None
+    )
+    if range_end is not None:
+        available = range_end - args.start_frame + 1
+        selected = set(np.linspace(
+            args.start_frame, range_end, num=min(available, max_frames), dtype=int
+        ).tolist())
+    else:
+        selected = None
+    io.seek_video_frame(capture, args.start_frame)
     if (not math.isfinite(raw_width) or not math.isfinite(raw_height)
             or raw_width < 1 or raw_height < 1):
         capture.release()
         raise RuntimeError("Input video has invalid frame-rate or dimensions.")
     width, height = int(raw_width), int(raw_height)
 
-    if frame_count > 0:
-        selected = set(np.linspace(
-            0, frame_count - 1, num=min(frame_count, max_frames), dtype=int
-        ).tolist())
-    else:
-        selected = None
     frames = []
     timestamps = []
-    index = 0
+    index = args.start_frame
     try:
         while True:
+            if range_end is not None and index > range_end:
+                break
             ok, frame = capture.read()
             if not ok:
                 break
@@ -134,6 +154,11 @@ def main() -> int:
             "frame_count": frame_count,
             "width": width,
             "height": height,
+        },
+        "selection": {
+            "start_frame": args.start_frame,
+            "end_frame": range_end,
+            "end_frame_inclusive": True,
         },
         "model": captioner.model_name,
         "device": str(device),

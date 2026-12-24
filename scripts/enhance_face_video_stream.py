@@ -26,6 +26,10 @@ def main():
     parser.add_argument("--device", default=None,
                         help="override project.device from the selected config")
     parser.add_argument("--progress-interval", type=int, default=100)
+    parser.add_argument("--start-frame", type=int, default=0,
+                        help="zero-based first source frame to process (inclusive)")
+    parser.add_argument("--end-frame", type=int, default=None,
+                        help="zero-based last source frame to process (inclusive)")
     parser.add_argument("--max-frames", type=int, default=None,
                         help="stop cleanly after this many frames and finalize the output")
     args = parser.parse_args()
@@ -33,6 +37,8 @@ def main():
         raise ValueError("progress-interval must be positive.")
     if args.max_frames is not None and args.max_frames < 1:
         raise ValueError("max-frames must be positive when provided.")
+    if args.start_frame < 0 or (args.end_frame is not None and args.end_frame < args.start_frame):
+        raise ValueError("start-frame must be non-negative and end-frame must be >= start-frame.")
 
     input_path = Path(args.input).resolve()
     output_path = Path(args.output).resolve()
@@ -68,13 +74,20 @@ def main():
     frame_count = (
         int(raw_frame_count) if math.isfinite(raw_frame_count) and raw_frame_count > 0 else 0
     )
+    if frame_count and args.start_frame >= frame_count:
+        capture.release()
+        raise ValueError(f"start-frame {args.start_frame} is outside the {frame_count}-frame video.")
+    if frame_count and args.end_frame is not None and args.end_frame >= frame_count:
+        capture.release()
+        raise ValueError(f"end-frame {args.end_frame} is outside the {frame_count}-frame video.")
+    io.seek_video_frame(capture, args.start_frame)
     raw_width = float(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
     raw_height = float(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    target_frames = (
-        min(frame_count, args.max_frames) if frame_count > 0 else args.max_frames
-    )
+    range_end = args.end_frame if args.end_frame is not None else (frame_count - 1 if frame_count else None)
+    available = range_end - args.start_frame + 1 if range_end is not None else None
+    target_frames = min(available, args.max_frames) if available is not None and args.max_frames else args.max_frames
     if target_frames is None:
-        target_frames = frame_count or None
+        target_frames = available
     if (not math.isfinite(raw_width) or not math.isfinite(raw_height)
             or raw_width < 1 or raw_height < 1):
         capture.release()
@@ -94,9 +107,10 @@ def main():
         raise OSError(f"Could not open video writer: {partial_path}")
 
     processed = 0
+    frame_index = args.start_frame
     started = perf_counter()
     try:
-        while True:
+        while range_end is None or frame_index <= range_end:
             if args.max_frames is not None and processed >= args.max_frames:
                 break
             ok, frame = capture.read()
@@ -109,6 +123,7 @@ def main():
                 )
             writer.write(restored)
             processed += 1
+            frame_index += 1
             if processed % args.progress_interval == 0:
                 elapsed = perf_counter() - started
                 rate = processed / elapsed if elapsed else 0.0
@@ -130,7 +145,14 @@ def main():
         partial_path.unlink(missing_ok=True)
         raise RuntimeError("Video processing produced no output frames.")
     try:
-        audio_result = io.mux_source_audio(input_path, partial_path, output_path)
+        audio_duration = processed / fps
+        if range_end is not None:
+            audio_duration = min(audio_duration, (range_end - args.start_frame + 1) / fps)
+        audio_result = io.mux_source_audio(
+            input_path, partial_path, output_path,
+            audio_start_seconds=args.start_frame / fps,
+            audio_duration_seconds=audio_duration,
+        )
     except BaseException:
         partial_path.unlink(missing_ok=True)
         raise

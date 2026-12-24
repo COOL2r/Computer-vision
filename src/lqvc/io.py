@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import math
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
+
+from .media_tools import find_media_tool
 
 
 def probe_video(path):
@@ -41,6 +42,30 @@ def probe_video(path):
         }
     finally:
         cap.release()
+
+
+def seek_video_frame(capture, frame_index):
+    """Position an OpenCV capture at an absolute, zero-based frame index.
+
+    OpenCV can seek directly for indexed video formats. If the backend rejects
+    the seek, decode and discard frames from the current start position so the
+    requested frame index remains exact.
+    """
+    import cv2
+
+    if not isinstance(frame_index, int) or isinstance(frame_index, bool) or frame_index < 0:
+        raise ValueError("frame_index must be a non-negative integer.")
+    if frame_index == 0:
+        return
+    if capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index):
+        return
+    capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+    for current_index in range(frame_index):
+        ok, _ = capture.read()
+        if not ok:
+            raise RuntimeError(
+                f"Could not seek to frame {frame_index}; video ended at frame {current_index}."
+            )
 
 
 def read_frames(path):
@@ -127,7 +152,7 @@ def has_audio_stream(path):
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"Video does not exist: {path}")
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = find_media_tool("ffprobe")
     if ffprobe is None:
         raise RuntimeError(
             "FFprobe is required to inspect source audio. Install FFmpeg (including ffprobe) "
@@ -149,7 +174,10 @@ def has_audio_stream(path):
     return bool(result.stdout.strip())
 
 
-def mux_source_audio(source_video, video_only_path, output_path):
+def mux_source_audio(
+    source_video, video_only_path, output_path, audio_start_seconds=0.0,
+    audio_duration_seconds=None,
+):
     """Copy the source audio into a processed video and atomically finalize it.
 
     The processed video stream is copied without re-encoding. Source audio is
@@ -165,6 +193,16 @@ def mux_source_audio(source_video, video_only_path, output_path):
         raise FileNotFoundError(f"Processed video is missing or empty: {video_only_path}")
     if len({source_video, video_only_path, output_path}) != 3:
         raise ValueError("Source, intermediate, and output video paths must be different.")
+    if (not isinstance(audio_start_seconds, (int, float))
+            or isinstance(audio_start_seconds, bool)
+            or not math.isfinite(audio_start_seconds) or audio_start_seconds < 0):
+        raise ValueError("audio_start_seconds must be finite and non-negative.")
+    if (audio_duration_seconds is not None
+            and (not isinstance(audio_duration_seconds, (int, float))
+                 or isinstance(audio_duration_seconds, bool)
+                 or not math.isfinite(audio_duration_seconds)
+                 or audio_duration_seconds <= 0)):
+        raise ValueError("audio_duration_seconds must be a positive finite number when provided.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     source_has_audio = has_audio_stream(source_video)
@@ -172,7 +210,7 @@ def mux_source_audio(source_video, video_only_path, output_path):
         os.replace(video_only_path, output_path)
         return {"audio_status": "no_source_audio", "source_audio_preserved": False}
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = find_media_tool("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError(
             "Source video contains audio, but FFmpeg is not installed. Install FFmpeg "
@@ -184,10 +222,17 @@ def mux_source_audio(source_video, video_only_path, output_path):
     )
     command = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        "-i", str(video_only_path), "-i", str(source_video),
-        "-map", "0:v:0", "-map", "1:a:0?",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+        "-i", str(video_only_path),
     ]
+    if audio_start_seconds > 0:
+        command += ["-ss", f"{audio_start_seconds:.9f}"]
+    command += [
+        "-i", str(source_video),
+        "-map", "0:v:0", "-map", "1:a:0?",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+    ]
+    if audio_duration_seconds is not None:
+        command += ["-t", f"{audio_duration_seconds:.9f}"]
     if output_path.suffix.lower() in {".mp4", ".m4v", ".mov"}:
         command += ["-movflags", "+faststart"]
     command.append(str(temporary))

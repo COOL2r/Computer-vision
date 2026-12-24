@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import subprocess
 import math
-import shutil
 from functools import lru_cache
 from pathlib import Path
+
+from .media_tools import find_media_tool
 
 CONDITIONS = {
     "HO": {"qp": 0, "scale": 1.0},
@@ -25,7 +26,7 @@ CONDITIONS = {
 
 @lru_cache(maxsize=1)
 def has_libx265() -> bool:
-    executable = shutil.which("ffmpeg")
+    executable = find_media_tool("ffmpeg")
     if executable is None:
         return False
     try:
@@ -57,7 +58,7 @@ def degrade_video(src, dst, qp: int = 0, scale: float = 1.0) -> Path:
         raise RuntimeError("FFmpeg with the libx265 encoder is required for HEVC degradation.")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = [shutil.which("ffmpeg"), "-y", "-loglevel", "error", "-i", str(src)]
+    cmd = [find_media_tool("ffmpeg"), "-y", "-loglevel", "error", "-i", str(src)]
     if scale != 1.0:
         cmd += ["-vf", f"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2"]
     params = "lossless=1" if qp == 0 else f"qp={qp}"

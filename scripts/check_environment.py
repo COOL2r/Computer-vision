@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from lqvc.config import load_config
+from lqvc.media_tools import find_media_tool
 
 
 IMPORTS = {
@@ -28,8 +29,8 @@ IMPORTS = {
 
 
 def check_ffmpeg():
-    executable = shutil.which("ffmpeg")
-    ffprobe_installed = shutil.which("ffprobe") is not None
+    executable = find_media_tool("ffmpeg")
+    ffprobe_installed = find_media_tool("ffprobe") is not None
     if executable is None:
         return {
             "installed": False,

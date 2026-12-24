@@ -1,4 +1,4 @@
-/** UI-only API boundary. The Python backend is intentionally not implemented here. */
+/** Same-origin API client for the local Python product service. */
 const DEFAULT_BASE_URL = "/api/v1";
 
 export function createApiClient(baseUrl = DEFAULT_BASE_URL) {
@@ -17,6 +17,7 @@ export function createApiClient(baseUrl = DEFAULT_BASE_URL) {
 
   return {
     getCapabilities: () => request("/capabilities"),
+    listJobs: () => request("/jobs"),
     createJob: ({ file, config }) => {
       const body = new FormData();
       body.append("video", file);

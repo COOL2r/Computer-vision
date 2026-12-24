@@ -26,6 +26,10 @@ def main() -> int:
     parser.add_argument("--device", default=None)
     parser.add_argument("--frame-step", type=int, default=1,
                         help="process every Nth source frame")
+    parser.add_argument("--start-frame", type=int, default=0,
+                        help="zero-based first source frame to process (inclusive)")
+    parser.add_argument("--end-frame", type=int, default=None,
+                        help="zero-based last source frame to process (inclusive)")
     parser.add_argument("--max-frames", type=int, default=30,
                         help="maximum number of processed frames; default 30")
     parser.add_argument("--all-frames", action="store_true",
@@ -35,6 +39,8 @@ def main() -> int:
 
     if args.frame_step < 1 or args.max_frames < 1 or args.progress_interval < 1:
         raise ValueError("frame-step, max-frames, and progress-interval must be positive.")
+    if args.start_frame < 0 or (args.end_frame is not None and args.end_frame < args.start_frame):
+        raise ValueError("start-frame must be non-negative and end-frame must be >= start-frame.")
 
     input_path = Path(args.input).expanduser().resolve()
     output_path = Path(args.output).expanduser().resolve()
@@ -76,9 +82,20 @@ def main() -> int:
         raise RuntimeError("Input video has invalid frame-rate or dimensions.")
     width, height = int(raw_width), int(raw_height)
 
+    if source_frame_count and args.start_frame >= source_frame_count:
+        capture.release()
+        raise ValueError(f"start-frame {args.start_frame} is outside the {source_frame_count}-frame video.")
+    if source_frame_count and args.end_frame is not None and args.end_frame >= source_frame_count:
+        capture.release()
+        raise ValueError(f"end-frame {args.end_frame} is outside the {source_frame_count}-frame video.")
+    io.seek_video_frame(capture, args.start_frame)
+
+    range_end = args.end_frame if args.end_frame is not None else (
+        source_frame_count - 1 if source_frame_count else None
+    )
     available = (
-        (source_frame_count + args.frame_step - 1) // args.frame_step
-        if source_frame_count else None
+        (range_end - args.start_frame) // args.frame_step + 1
+        if range_end is not None else None
     )
     target_frames = available if args.all_frames else (
         min(args.max_frames, available) if available is not None else args.max_frames
@@ -98,15 +115,16 @@ def main() -> int:
         partial_path.unlink(missing_ok=True)
         raise OSError(f"Could not open video writer: {partial_path}")
 
-    frame_index = 0
+    frame_index = args.start_frame
     processed = 0
     started = perf_counter()
     try:
-        while args.all_frames or processed < args.max_frames:
+        while ((range_end is None or frame_index <= range_end)
+               and (args.all_frames or processed < args.max_frames)):
             ok, frame = capture.read()
             if not ok:
                 break
-            if frame_index % args.frame_step == 0:
+            if (frame_index - args.start_frame) % args.frame_step == 0:
                 enhanced = resolver.enhance_frame(frame)
                 if enhanced.shape[:2] != (output_size[1], output_size[0]):
                     raise RuntimeError(
@@ -141,8 +159,15 @@ def main() -> int:
     if processed == 0 or not partial_path.is_file() or partial_path.stat().st_size == 0:
         partial_path.unlink(missing_ok=True)
         raise RuntimeError("SR preview produced no output frames.")
+    audio_duration = processed / output_fps
+    if range_end is not None:
+        audio_duration = min(audio_duration, (range_end - args.start_frame + 1) / source_fps)
     try:
-        audio_result = io.mux_source_audio(input_path, partial_path, output_path)
+        audio_result = io.mux_source_audio(
+            input_path, partial_path, output_path,
+            audio_start_seconds=args.start_frame / source_fps,
+            audio_duration_seconds=audio_duration,
+        )
     except BaseException:
         partial_path.unlink(missing_ok=True)
         raise

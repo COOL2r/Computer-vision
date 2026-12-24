@@ -93,7 +93,7 @@ python scripts/enhance_sr_face_video_stream.py --input demo.mp4 --output outputs
 python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baseline.yaml
 ```
 
-流式脚本逐帧处理视频以控制处理过程中的内存占用；SR 和 SR + CodeFormer 脚本默认处理 30 帧，可用 `--all-frames` 处理到视频结束。视频输出会通过 FFmpeg 将源音轨复用到增强视频；系统需安装同时包含 `ffmpeg` 和 `ffprobe` 的 FFmpeg 发行版。通用内存管线的有界化仍在后续实施。
+流式脚本逐帧处理视频以控制处理过程中的内存占用。可以用 `--start-frame` 和 `--end-frame` 指定任意连续片段，帧号从 0 开始且包含终点；单帧处理将两者设为同一个帧号。SR 与 SR + CodeFormer 入口默认处理所选区间中的 30 帧，增加 `--all-frames` 会处理整个所选区间（不指定终点时处理到视频末尾）；CodeFormer 单独入口默认处理到区间末尾，可用 `--max-frames` 限制。输出音轨会从选定起点截取并与处理后的视频同步；系统需安装同时包含 `ffmpeg` 和 `ffprobe` 的 FFmpeg 发行版。通用内存管线的有界化仍在后续实施。
 
 ## 当前状态
 
@@ -109,6 +109,6 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [ ] S2VT 论文基线与指标评测脚本
 - [ ] P4 长视频边界、变帧率音画同步与产品级错误恢复
 
-独立产品界面预览与前后端 API 契约见 [product-ui/README.md](product-ui/README.md)。该界面当前不连接推理后端。
+产品界面和本地 API 服务入口见 [product-ui/README.md](product-ui/README.md)。在本地环境中运行 `.\.venv\Scripts\python.exe scripts\serve_product.py`，浏览器打开 `http://127.0.0.1:8000`；API 任务可提交选定视频区间并调用现有流式推理脚本。
 
 详细阶段安排、评测指标、风险应对见 [docs/project_plan.md](docs/project_plan.md)。

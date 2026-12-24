@@ -33,7 +33,13 @@
 ```
 
 `--frame-step` 可隔帧采样；输出帧率按采样间隔相应调整。处理后会将源音轨复用到输出；需要 FFmpeg/ffprobe 在 `PATH` 中。
-默认只处理 30 帧。若需从头处理到视频结束，增加 `--all-frames`；这仍是逐帧流式处理，不会把整段帧堆在内存中。
+可用原视频中的 0 起始帧号选择任意区间，起止帧都包含在结果里。下面从第 1200 帧处理到第 1499 帧：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\enhance_sr_video_stream.py --input "data\samples\sample-Mine - Taylor Swift.mp4" --output outputs\sr\segment.mp4 --start-frame 1200 --end-frame 1499 --all-frames
+```
+
+只处理一个指定帧时，将 `--start-frame` 和 `--end-frame` 设为相同数字。若未指定 `--all-frames`，仍最多处理从起点开始的 30 个采样帧。`--frame-step` 从所选起点开始计数。音轨从起始帧对应的时间点截取，并按输出片段时长同步裁切。
 
 ## SR + CodeFormer 串联预览
 
@@ -43,7 +49,7 @@
 .\.venv\Scripts\python.exe scripts\enhance_sr_face_video_stream.py --input "data\samples\sample-Mine - Taylor Swift.mp4" --output outputs\sr_face\preview.mp4 --max-frames 30
 ```
 
-增加 `--frame-step 2` 可每隔一帧处理一帧；增加 `--all-frames` 可一直处理到输入结束。
+例如增加 `--start-frame 1200 --end-frame 1499 --all-frames` 可处理视频中间的这段 300 帧。起止帧都包含；单帧处理时两个参数设成相同值。`--frame-step 2` 会从所选起点开始隔帧取样。音轨也会按选定起点和输出长度截取。
 
 脚本会在输出旁生成 JSON 运行清单；可用 `--manifest path\to\run.json` 指定位置。清单记录设备、输入输出元数据、帧数、阶段耗时和音轨处理状态。模型加载、视频读写、帧处理或音轨复用失败时也会写失败清单；Ctrl+C 会标记为取消并清理未完成视频。
 
@@ -63,5 +69,5 @@
 
 - 只实现 `realesrgan` + x2plus；RealViformer、BasicVSR++ 和 ERBN 仍未实现。
 - 目前没有自动质量分类或模型路由。
-- 主路线 `LQVCPipeline` 仍将整段帧加载到内存；单独 SR 和 SR + CodeFormer 视频入口可用 `--all-frames` 流式处理。长时段连续处理和中途恢复还未验收。
+- 主路线 `LQVCPipeline` 仍将整段帧加载到内存；三条独立视频流入口支持从指定帧开始处理任意区间。长时间任务的恢复和变帧率音画同步还未验收。
 - 本机 CUDA 冒烟运行：样例图 903x843 → 1806x1686；单命令 SR + CodeFormer + Qwen 连续处理 30 帧，输出 1708x960、23.976 fps，Qwen 均匀使用其中 4 帧。实测 SR 20.5 秒、CodeFormer 29.8 秒、Qwen 加载 15.8 秒、描述 11.8 秒，总计约 87.7 秒。
