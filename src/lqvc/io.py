@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -42,6 +43,81 @@ def probe_video(path):
         }
     finally:
         cap.release()
+
+
+def probe_video_timing(path):
+    """Return nominal frame rate and flag streams whose timestamps vary materially."""
+    ffprobe = find_media_tool("ffprobe")
+    if ffprobe is None:
+        return {"nominal_fps": None, "is_vfr": False}
+    try:
+        result = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate,start_time", "-of", "json", str(path)],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        streams = json.loads(result.stdout).get("streams", [])
+        if not streams:
+            return {"nominal_fps": None, "is_vfr": False}
+        stream = streams[0]
+        average_rate = float(Fraction(stream.get("avg_frame_rate", "0/0")))
+        nominal_rate = float(Fraction(stream.get("r_frame_rate", "0/0")))
+        stream_start_time = float(stream.get("start_time", "0"))
+        if not math.isfinite(stream_start_time):
+            stream_start_time = 0.0
+        if not math.isfinite(nominal_rate) or nominal_rate <= 0:
+            nominal_rate = None
+        is_vfr = bool(
+            nominal_rate and math.isfinite(average_rate) and average_rate > 0
+            and abs(average_rate - nominal_rate) / nominal_rate > 0.005
+        )
+        return {"nominal_fps": nominal_rate, "is_vfr": is_vfr,
+                "stream_start_time": stream_start_time}
+    except (OSError, subprocess.SubprocessError, ValueError, ZeroDivisionError, json.JSONDecodeError):
+        return {"nominal_fps": None, "is_vfr": False, "stream_start_time": 0.0}
+
+
+def probe_frame_timestamps(path, start_seconds=None, end_seconds=None):
+    """Read presentation timestamps, optionally bounded to a selected time window."""
+    ffprobe = find_media_tool("ffprobe")
+    if ffprobe is None:
+        raise RuntimeError("FFprobe is required to inspect video frame timing.")
+    command = [ffprobe, "-v", "error", "-select_streams", "v:0"]
+    if start_seconds is not None and end_seconds is not None:
+        if not math.isfinite(float(start_seconds)) or not math.isfinite(float(end_seconds)) \
+                or start_seconds < 0 or end_seconds < start_seconds:
+            raise ValueError("Frame timestamp inspection range is invalid.")
+        duration = max(0.001, float(end_seconds) - float(start_seconds))
+        command += ["-read_intervals", f"{float(start_seconds):.9f}%+{duration:.9f}"]
+    command += ["-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", str(path)]
+    result = subprocess.run(
+        command,
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    timestamps = []
+    for line in result.stdout.splitlines():
+        value = line.partition(",")[0].strip()
+        try:
+            timestamp = float(value)
+        except ValueError:
+            continue
+        if math.isfinite(timestamp):
+            timestamps.append(timestamp)
+    if not timestamps:
+        raise RuntimeError(f"FFprobe could not read video frame timestamps: {path}")
+    return timestamps
+
+
+def has_variable_frame_timing(timestamps):
+    """Detect materially different frame intervals while ignoring timestamp rounding."""
+    intervals = [right - left for left, right in zip(timestamps, timestamps[1:])
+                 if math.isfinite(right - left) and right > left]
+    if len(intervals) < 3:
+        return False
+    ordered = sorted(intervals)
+    median = ordered[len(ordered) // 2]
+    threshold = max(0.002, median * 0.01)
+    return any(abs(interval - median) > threshold for interval in intervals)
 
 
 def seek_video_frame(capture, frame_index):

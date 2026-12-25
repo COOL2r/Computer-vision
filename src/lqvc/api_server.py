@@ -28,6 +28,7 @@ import yaml
 
 from lqvc import io
 from lqvc.config import load_config
+from lqvc.media_tools import find_media_tool
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -406,7 +407,12 @@ class JobManager:
             if enabled and not capabilities[name]["available"]:
                 raise ApiError(422, "stage_unavailable", f"The {name} stage is not ready on this machine.")
 
-        metadata = io.probe_video(source_path)
+        try:
+            metadata = io.probe_video(source_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ApiError(422, "invalid_video", f"The uploaded file is not a readable video: {exc}") from exc
+        timing = io.probe_video_timing(source_path)
+        metadata.update(timing)
         if metadata["frame_count"] < 1 or not metadata["duration_seconds"]:
             raise ApiError(422, "invalid_video", "The video frame count or duration could not be determined.")
         clip = config.get("clip", {})
@@ -424,10 +430,48 @@ class JobManager:
         start_seconds = min(start_seconds, duration)
         end_seconds = min(end_seconds, duration)
 
-        start_frame = min(metadata["frame_count"] - 1, int(math.floor(start_seconds * metadata["fps"] + 1e-6)))
-        end_frame = min(metadata["frame_count"] - 1, int(math.floor(end_seconds * metadata["fps"] + 1e-6)))
-        if end_frame < start_frame:
-            end_frame = start_frame
+        nominal_fps = metadata.get("nominal_fps") or metadata["fps"]
+        padding = max(0.5, 3 / max(nominal_fps, 1.0))
+        timing_start = max(0.0, start_seconds - padding)
+        timing_end = min(duration, end_seconds + padding)
+        timestamps = []
+        try:
+            timestamps = io.probe_frame_timestamps(source_path, timing_start, timing_end)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if metadata.get("is_vfr"):
+                raise ApiError(422, "invalid_video_timestamps",
+                               f"Could not map the selected interval in this variable-frame-rate video: {exc}") from exc
+        vfr_normalize = bool(metadata.get("is_vfr") or io.has_variable_frame_timing(timestamps))
+        if vfr_normalize:
+            stream_start_time = float(metadata.get("stream_start_time") or 0.0)
+            relative_timestamps = [timestamp - stream_start_time for timestamp in timestamps]
+            selected_frames = [
+                index for index, timestamp in enumerate(relative_timestamps)
+                if start_seconds - 1e-6 <= timestamp <= end_seconds + 1e-6
+            ]
+            if selected_frames:
+                start_frame = min(metadata["frame_count"] - 1,
+                                  int(math.floor(relative_timestamps[selected_frames[0]] * metadata["fps"] + 1e-6)))
+                end_frame = min(metadata["frame_count"] - 1,
+                                int(math.floor(relative_timestamps[selected_frames[-1]] * metadata["fps"] + 1e-6)))
+            else:
+                nearest = min(
+                    range(len(relative_timestamps)),
+                    key=lambda index: abs(relative_timestamps[index] - start_seconds),
+                )
+                start_frame = end_frame = min(
+                    metadata["frame_count"] - 1,
+                    int(math.floor(relative_timestamps[nearest] * metadata["fps"] + 1e-6)),
+                )
+            single_frame = math.isclose(start_seconds, end_seconds, abs_tol=1e-9)
+        else:
+            start_frame = min(metadata["frame_count"] - 1,
+                              int(math.floor(start_seconds * metadata["fps"] + 1e-6)))
+            end_frame = min(metadata["frame_count"] - 1,
+                            int(math.floor(end_seconds * metadata["fps"] + 1e-6)))
+            if end_frame < start_frame:
+                end_frame = start_frame
+            single_frame = start_frame == end_frame
 
         caption = config.get("caption", {})
         face = config.get("face", {})
@@ -457,8 +501,14 @@ class JobManager:
             "end_seconds": end_seconds,
             "start_frame": start_frame,
             "end_frame": end_frame,
-            "fps": metadata["fps"],
-            "single_frame": start_frame == end_frame,
+            "fps": nominal_fps if vfr_normalize else metadata["fps"],
+            "single_frame": single_frame,
+            "vfr_normalize": vfr_normalize,
+            "processing_fps": nominal_fps if vfr_normalize else None,
+            "processing_duration_seconds": (
+                max(1 / nominal_fps, end_seconds - start_seconds + 1 / nominal_fps)
+                if vfr_normalize else None
+            ),
         }
         normalized["source"] = metadata
         normalized["caption"] = {**caption, "max_frames": max_frames,
@@ -546,6 +596,10 @@ class JobManager:
         output_path = str(job["output_path"])
         config_path = str(job["config_path"])
         caption_config = config["caption"]
+        if clip.get("vfr_normalize"):
+            start = "0"
+            end = str(max(0, int(job.get("processing_frame_count", 1)) - 1))
+        input_path = str(job.get("processing_input_path", job["input_path"]))
 
         if stages["super_resolution"] and stages["face_enhancement"]:
             command = [
@@ -588,6 +642,42 @@ class JobManager:
                   else ["--start-frame", start, "--end-frame", end]),
             ]))
         return steps
+
+    def _normalize_vfr_input(self, job: dict) -> Path:
+        """Convert the selected VFR time range to a lossless CFR working clip."""
+        ffmpeg = find_media_tool("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError("FFmpeg is required to process variable-frame-rate video ranges.")
+
+        clip = job["config"]["clip"]
+        fps = float(clip["processing_fps"])
+        duration = float(clip["processing_duration_seconds"])
+        if not math.isfinite(fps) or fps <= 0 or not math.isfinite(duration) or duration <= 0:
+            raise RuntimeError("The selected variable-frame-rate range has invalid timing metadata.")
+
+        output_path = job["work_dir"] / "normalized-vfr.mkv"
+        partial_path = job["work_dir"] / "normalized-vfr.partial.mkv"
+        partial_path.unlink(missing_ok=True)
+        command = [
+            ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+            "-ss", f"{clip['start_seconds']:.9f}", "-i", str(job["input_path"]),
+            "-t", f"{duration:.9f}",
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", f"fps={fps:.12g}", "-fps_mode", "cfr",
+            "-c:v", "ffv1", "-level", "3", "-g", "1", "-pix_fmt", "yuv420p",
+            "-c:a", "copy", "-avoid_negative_ts", "make_zero", str(partial_path),
+        ]
+        self._run_command(job, "归一化变帧率选区", command, 5, 10)
+        if not partial_path.is_file() or partial_path.stat().st_size == 0:
+            raise RuntimeError("FFmpeg did not produce a normalized video clip.")
+        os.replace(partial_path, output_path)
+        metadata = io.probe_video(output_path)
+        frame_count = int(metadata.get("frame_count") or 0)
+        if frame_count < 1:
+            output_path.unlink(missing_ok=True)
+            raise RuntimeError("The normalized video clip contains no decodable frames.")
+        job["processing_frame_count"] = frame_count
+        return output_path
 
     def _set_progress(self, job: dict, stage: str, percent: int) -> None:
         with self.lock:
@@ -671,12 +761,17 @@ class JobManager:
             job["status"] = "running"
             job["updated_at"] = utc_now()
             self._persist_job(job)
+        normalized_path = job["work_dir"] / "normalized-vfr.mkv"
+        partial_path = job["work_dir"] / "normalized-vfr.partial.mkv"
         try:
+            if job["config"]["clip"].get("vfr_normalize"):
+                job["processing_input_path"] = self._normalize_vfr_input(job)
             steps = self._steps(job)
             total = max(1, len(steps))
+            stage_start = 10 if job["config"]["clip"].get("vfr_normalize") else 5
             for index, (stage, command) in enumerate(steps):
-                start_percent = 5 + int(85 * index / total)
-                end_percent = 5 + int(85 * (index + 1) / total)
+                start_percent = stage_start + int((90 - stage_start) * index / total)
+                end_percent = stage_start + int((90 - stage_start) * (index + 1) / total)
                 self._run_command(job, stage, command, start_percent, end_percent)
                 self._set_progress(job, stage, end_percent)
             if job["cancel_event"].is_set():
@@ -709,6 +804,11 @@ class JobManager:
                     job["result"] = None
                 self._persist_job(job)
             self._write_fallback_manifest(job)
+        finally:
+            job.pop("processing_input_path", None)
+            job.pop("processing_frame_count", None)
+            normalized_path.unlink(missing_ok=True)
+            partial_path.unlink(missing_ok=True)
 
     def _write_fallback_manifest(self, job: dict) -> None:
         """Persist a common run summary when a stage script did not write one."""

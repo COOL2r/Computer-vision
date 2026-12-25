@@ -95,9 +95,11 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [x] 本机部署说明、描述依赖清单与环境预检脚本
 - [x] SR、CodeFormer 与 Qwen2-VL 的 30 帧 CUDA 短片串联
 - [x] 本地产品 UI/API：选区提交、任务进度、取消/重试、结果对比与任务记录恢复
+- [x] 变帧率片段处理：按所选时间范围检查 PTS，使用无损 CFR 临时片段进入增强流程，并保留音轨
+- [x] 产品媒体错误处理：无法解码的上传返回明确的 422 `invalid_video` 错误
 - [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
 - [ ] S2VT 论文基线与指标评测脚本
-- [ ] 产品验收：长视频边界、变帧率音画同步、媒体兼容性和 GPU 队列压力
+- [ ] 产品验收剩余项：长视频边界、跨浏览器交互和完整模型组合压力测试
 
 产品界面和本地 API 服务入口见 [product-ui/README.md](product-ui/README.md)。在本地环境中运行 `.\.venv\Scripts\python.exe scripts\serve_product.py`，浏览器打开 `http://127.0.0.1:8000`；API 任务可提交选定视频区间并调用现有流式推理脚本。
 

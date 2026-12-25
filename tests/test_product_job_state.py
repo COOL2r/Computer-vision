@@ -11,7 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from lqvc.api_server import JobManager  # noqa: E402
+from lqvc.api_server import ApiError, JobManager  # noqa: E402
 
 
 class JobStatePersistenceTests(unittest.TestCase):
@@ -111,6 +111,70 @@ class JobStatePersistenceTests(unittest.TestCase):
                 self.assertEqual(temporary_path.read_bytes(), b"fixture")
                 self.assertEqual(input_name, "preview.mov")
                 self.assertEqual(config["clip"]["start_seconds"], 12.0)
+
+    def test_vfr_selection_uses_frame_timestamps_and_marks_normalization(self) -> None:
+        metadata = {
+            "fps": 22.977022977,
+            "frame_count": 115,
+            "width": 854,
+            "height": 480,
+            "duration_seconds": 5.005,
+        }
+        timestamps = [index / 23.976 for index in range(115)]
+        timestamps[7] += 0.012
+        stages = {
+            "super_resolution": {"available": True},
+            "face_enhancement": {"available": True},
+            "caption": {"available": True},
+        }
+        config = {
+            "stages": {"super_resolution": True, "face_enhancement": False, "caption": False},
+            "clip": {"start_seconds": 0.25, "end_seconds": 1.25},
+        }
+        narrow_config = {
+            "stages": {"super_resolution": True, "face_enhancement": False, "caption": False},
+            "clip": {"start_seconds": 0.25, "end_seconds": 0.26},
+        }
+        single_config = {
+            "stages": {"super_resolution": True, "face_enhancement": False, "caption": False},
+            "clip": {"start_seconds": 0.25, "end_seconds": 0.25},
+        }
+        with patch("lqvc.api_server.io.probe_video", return_value=metadata), \
+                patch("lqvc.api_server.io.probe_video_timing",
+                      return_value={"nominal_fps": 23.976, "is_vfr": False,
+                                    "stream_start_time": 0.0}), \
+                patch("lqvc.api_server.io.probe_frame_timestamps", return_value=timestamps), \
+                patch.object(self.manager, "capabilities", return_value={"stages": stages}):
+            normalized = self.manager._normalize_config(Path("fixture.mp4"), config)
+            narrow = self.manager._normalize_config(Path("fixture.mp4"), narrow_config)
+            single = self.manager._normalize_config(Path("fixture.mp4"), single_config)
+
+        clip = normalized["clip"]
+        self.assertEqual((clip["start_frame"], clip["end_frame"]), (5, 27))
+        self.assertTrue(clip["vfr_normalize"])
+        self.assertFalse(clip["single_frame"])
+        self.assertAlmostEqual(clip["processing_fps"], 23.976)
+        self.assertAlmostEqual(clip["processing_duration_seconds"], 1 + 1 / 23.976)
+        self.assertEqual(narrow["clip"]["start_frame"], narrow["clip"]["end_frame"])
+        self.assertFalse(narrow["clip"]["single_frame"])
+        self.assertTrue(single["clip"]["single_frame"])
+
+    def test_unreadable_video_is_rejected_as_invalid_video(self) -> None:
+        stages = {
+            "super_resolution": {"available": True},
+            "face_enhancement": {"available": True},
+            "caption": {"available": True},
+        }
+        config = {
+            "stages": {"super_resolution": True, "face_enhancement": False, "caption": False},
+            "clip": {"start_seconds": 0, "end_seconds": 1},
+        }
+        with patch.object(self.manager, "capabilities", return_value={"stages": stages}), \
+                patch("lqvc.api_server.io.probe_video", side_effect=FileNotFoundError("bad fixture")):
+            with self.assertRaises(ApiError) as raised:
+                self.manager._normalize_config(Path("fixture.mp4"), config)
+        self.assertEqual(raised.exception.status, 422)
+        self.assertEqual(raised.exception.code, "invalid_video")
 
 
 if __name__ == "__main__":
