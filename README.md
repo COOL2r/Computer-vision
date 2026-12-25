@@ -111,4 +111,6 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 
 产品界面和本地 API 服务入口见 [product-ui/README.md](product-ui/README.md)。在本地环境中运行 `.\.venv\Scripts\python.exe scripts\serve_product.py`，浏览器打开 `http://127.0.0.1:8000`；API 任务可提交选定视频区间并调用现有流式推理脚本。
 
+产品界面的任务恢复、媒体兼容性和 GPU 队列验收方式见 [产品化验收与压力测试](docs/product_readiness.md)。
+
 详细阶段安排、评测指标、风险应对见 [docs/project_plan.md](docs/project_plan.md)。

@@ -1,0 +1,92 @@
+.job-comparison {
+  flex-basis: 100%;
+  width: 100%;
+  margin: 2px 0 4px;
+  padding: 10px;
+  border: 1px solid #e4ece7;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #f9fcfa, #f3f8f5);
+}
+
+.job-comparison-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.job-comparison-heading strong {
+  color: #315b4d;
+  font-size: 9px;
+}
+
+.job-comparison-heading span,
+.job-comparison-hint {
+  color: #89978e;
+  font-size: 7px;
+}
+
+.job-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.job-comparison-pane {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid #e2e9e4;
+  border-radius: 6px;
+  background: #111;
+}
+
+.job-comparison-pane figcaption {
+  padding: 5px 8px;
+  background: #fff;
+  color: #4e665b;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.job-comparison-pane.processed figcaption {
+  color: #267655;
+}
+
+.job-comparison-pane video,
+.job-comparison-pane img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #121614;
+}
+
+.job-comparison-unavailable {
+  display: grid;
+  min-height: 140px;
+  place-items: center;
+  padding: 16px;
+  background: radial-gradient(circle at 50% 45%, #e7f0e9, #f6f8f6 70%);
+  color: #74847a;
+  font-size: 8px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.job-comparison-hint {
+  display: block;
+  margin-top: 7px;
+  line-height: 1.5;
+}
+
+@media (max-width: 560px) {
+  .job-comparison-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .job-comparison-pane video {
+    max-height: 52vh;
+  }
+}

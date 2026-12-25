@@ -5,6 +5,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -201,6 +202,158 @@ class JobManager:
         self.jobs: dict[str, dict] = {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lqvc-gpu-job")
         self.base_config = load_config(ROOT / "configs" / "default.yaml")
+        self._restore_jobs()
+
+    def _restore_jobs(self) -> None:
+        """Restore persisted job records and mark interrupted work as failed."""
+        if not OUTPUT_ROOT.is_dir():
+            return
+        for work_dir in sorted(OUTPUT_ROOT.iterdir()):
+            if not work_dir.is_dir():
+                continue
+            manifest_path = work_dir / "manifest.json"
+            state_path = work_dir / "job.json"
+            output_path = work_dir / "enhanced.mp4"
+            caption_path = work_dir / "caption.json"
+            source_candidates = sorted(work_dir.glob("source.*"))
+            if not source_candidates or not (manifest_path.is_file() or state_path.is_file()):
+                continue
+            try:
+                manifest = (json.loads(manifest_path.read_text(encoding="utf-8"))
+                            if manifest_path.is_file() else {})
+                saved_state = (json.loads(state_path.read_text(encoding="utf-8"))
+                               if state_path.is_file() else {})
+                input_info = manifest.get("input") or {}
+                selection = manifest.get("selection") or {}
+                config_path = work_dir / "job_config.yaml"
+                saved_config = (yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                                if config_path.is_file() else {})
+                saved_config = saved_config if isinstance(saved_config, dict) else {}
+                source_path = source_candidates[0]
+                config = saved_state.get("config")
+                config = config if isinstance(config, dict) else None
+                saved_clip = config.get("clip") or {} if config else {}
+                saved_source = config.get("source") or {} if config else {}
+                fps = float(input_info.get("fps") or saved_clip.get("fps")
+                            or saved_source.get("fps") or 0)
+                if fps <= 0:
+                    try:
+                        fps = float(io.probe_video(source_path).get("fps") or 0)
+                    except Exception:
+                        fps = 0
+
+                if config is None:
+                    start_frame = int(selection.get("start_frame", 0))
+                    end_frame = int(selection.get(
+                        "effective_end_frame",
+                        selection.get("requested_end_frame", start_frame),
+                    ))
+                    if fps <= 0:
+                        continue
+                    enhance = saved_config.get("enhance") or {}
+                    config = {
+                        "stages": {
+                            "super_resolution": bool((enhance.get("sr") or {}).get("enabled")),
+                            "face_enhancement": bool((enhance.get("face") or {}).get("enabled")),
+                            "caption": bool((saved_config.get("caption") or {}).get("enabled")),
+                        },
+                        "clip": {
+                            "start_seconds": start_frame / fps,
+                            "end_seconds": end_frame / fps,
+                            "start_frame": start_frame,
+                            "end_frame": end_frame,
+                            "fps": fps,
+                            "single_frame": start_frame == end_frame,
+                        },
+                        "caption": saved_config.get("caption") or {},
+                        "face": saved_config.get("enhance", {}).get("face", {})
+                        if isinstance(saved_config.get("enhance"), dict) else {},
+                        "source": input_info,
+                    }
+                clip = config.get("clip") or {}
+                if fps > 0:
+                    clip.setdefault("fps", fps)
+                config["clip"] = clip
+
+                started_at = saved_state.get("created_at") or manifest.get("started_at") or utc_now()
+                updated_at = saved_state.get("updated_at") or manifest.get("completed_at") or started_at
+                status = saved_state.get("status") or manifest.get("status")
+                error = saved_state.get("error") or manifest.get("error")
+                if status in {"queued", "running"}:
+                    status = "failed"
+                    error = "本机服务在任务处理中重启，任务未自动续跑。请重新提交。"
+                    updated_at = utc_now()
+                if status == "partial":
+                    status = "failed"
+                if status not in TERMINAL_STATES:
+                    status = "succeeded" if output_path.is_file() or caption_path.is_file() else "failed"
+                    if status == "failed" and not error:
+                        error = "任务记录不完整，未找到可恢复的处理结果。"
+
+                progress = saved_state.get("progress")
+                if not isinstance(progress, dict):
+                    progress = {"stage": status, "percent": 100 if status == "succeeded" else 0}
+                try:
+                    progress_percent = int(progress.get("percent", 0))
+                except (TypeError, ValueError):
+                    progress_percent = 0
+                if status == "succeeded":
+                    progress = {"stage": "completed", "percent": 100}
+                elif status in {"failed", "cancelled"}:
+                    progress = {
+                        "stage": status if progress.get("stage") in {"queued", "running"} else str(progress.get("stage", status)),
+                        "percent": min(99, max(0, progress_percent)),
+                    }
+
+                job = {
+                    "job_id": work_dir.name,
+                    "status": status,
+                    "created_at": started_at,
+                    "updated_at": updated_at,
+                    "input_name": saved_state.get("input_name") or manifest.get("input_name") or source_path.name,
+                    "input_path": source_path,
+                    "work_dir": work_dir,
+                    "state_path": state_path,
+                    "config": config,
+                    "config_path": config_path,
+                    "output_path": output_path,
+                    "caption_path": caption_path,
+                    "manifest_path": manifest_path,
+                    "progress": progress,
+                    "error": error,
+                    "result": None,
+                    "process": None,
+                    "cancel_event": threading.Event(),
+                    "future": None,
+                }
+                if status == "succeeded" or output_path.is_file() or caption_path.is_file():
+                    job["result"] = self._build_result(job)
+                if not state_path.is_file() or saved_state.get("status") in {"queued", "running"}:
+                    self._persist_job(job)
+                self.jobs[job["job_id"]] = job
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, yaml.YAMLError, AttributeError):
+                continue
+
+    def _persist_job(self, job: dict) -> None:
+        """Atomically save the user-facing job state beside its local artifacts."""
+        path = job["state_path"]
+        payload = {
+            "version": 1,
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "created_at": job["created_at"],
+            "updated_at": job["updated_at"],
+            "input_name": job["input_name"],
+            "progress": job["progress"],
+            "error": job["error"],
+            "config": job["config"],
+        }
+        temporary_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            temporary_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary_path, path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
     def capabilities(self) -> dict:
         config = self.base_config
@@ -304,6 +457,7 @@ class JobManager:
             "end_seconds": end_seconds,
             "start_frame": start_frame,
             "end_frame": end_frame,
+            "fps": metadata["fps"],
             "single_frame": start_frame == end_frame,
         }
         normalized["source"] = metadata
@@ -346,6 +500,7 @@ class JobManager:
             "input_name": filename,
             "input_path": input_path,
             "work_dir": work_dir,
+            "state_path": work_dir / "job.json",
             "config": normalized,
             "config_path": config_path,
             "output_path": work_dir / "enhanced.mp4",
@@ -360,6 +515,7 @@ class JobManager:
         }
         with self.lock:
             self.jobs[job_id] = job
+            self._persist_job(job)
             job["future"] = self.executor.submit(self._execute, job_id)
             return self._public(job)
 
@@ -437,12 +593,15 @@ class JobManager:
         with self.lock:
             job["progress"] = {"stage": stage, "percent": min(99, max(0, percent))}
             job["updated_at"] = utc_now()
+            self._persist_job(job)
 
-    def _run_command(self, job: dict, stage: str, command: list[str], percent: int) -> None:
+    def _run_command(self, job: dict, stage: str, command: list[str],
+                     start_percent: int, end_percent: int) -> None:
         if job["cancel_event"].is_set():
             raise JobCancelled()
-        self._set_progress(job, stage, percent)
+        self._set_progress(job, stage, start_percent)
         log_path = job["work_dir"] / "worker.log"
+        log_offset = log_path.stat().st_size if log_path.is_file() else 0
         with log_path.open("ab") as log:
             process_options = {}
             if os.name == "nt":
@@ -454,6 +613,28 @@ class JobManager:
             with self.lock:
                 job["process"] = process
             while process.poll() is None:
+                try:
+                    with log_path.open("rb") as progress_log:
+                        progress_log.seek(log_offset)
+                        new_output = progress_log.read()
+                        log_offset = progress_log.tell()
+                except OSError:
+                    new_output = b""
+                for line in new_output.decode("utf-8", errors="replace").splitlines():
+                    match = re.search(r"\bprocessed\s+(\d+)\s*/\s*(\d+)", line, re.IGNORECASE)
+                    if not match:
+                        continue
+                    completed_frames, total_frames = (int(match.group(1)), int(match.group(2)))
+                    if total_frames <= 0:
+                        continue
+                    ratio = min(1.0, max(0.0, completed_frames / total_frames))
+                    progress_percent = start_percent + int((end_percent - start_percent) * ratio)
+                    progress_percent = min(max(start_percent, end_percent - 1), progress_percent)
+                    self._set_progress(
+                        job,
+                        f"{stage} · {completed_frames}/{total_frames} 帧",
+                        progress_percent,
+                    )
                 if job["cancel_event"].wait(0.25):
                     try:
                         if os.name == "nt":
@@ -489,13 +670,15 @@ class JobManager:
                 return
             job["status"] = "running"
             job["updated_at"] = utc_now()
+            self._persist_job(job)
         try:
             steps = self._steps(job)
             total = max(1, len(steps))
             for index, (stage, command) in enumerate(steps):
-                percent = 5 + int(85 * index / total)
-                self._run_command(job, stage, command, percent)
-                self._set_progress(job, stage, 5 + int(85 * (index + 1) / total))
+                start_percent = 5 + int(85 * index / total)
+                end_percent = 5 + int(85 * (index + 1) / total)
+                self._run_command(job, stage, command, start_percent, end_percent)
+                self._set_progress(job, stage, end_percent)
             if job["cancel_event"].is_set():
                 raise JobCancelled()
             result = self._build_result(job)
@@ -504,11 +687,13 @@ class JobManager:
                 job["status"] = "succeeded"
                 job["progress"] = {"stage": "completed", "percent": 100}
                 job["updated_at"] = utc_now()
+                self._persist_job(job)
         except JobCancelled:
             with self.lock:
                 job["status"] = "cancelled"
                 job["progress"] = {"stage": "cancelled", "percent": job["progress"]["percent"]}
                 job["updated_at"] = utc_now()
+                self._persist_job(job)
         except Exception as exc:
             with self.lock:
                 job["status"] = "failed"
@@ -520,6 +705,7 @@ class JobManager:
                         job["result"] = self._build_result(job)
                 except Exception:
                     job["result"] = None
+                self._persist_job(job)
 
     def _build_result(self, job: dict) -> dict:
         caption_text = None
@@ -531,11 +717,16 @@ class JobManager:
             caption_payload = json.loads(job["manifest_path"].read_text(encoding="utf-8"))
             caption_text = caption_payload.get("caption")
         video_exists = job["output_path"].is_file()
+        source_exists = job["input_path"].is_file()
         return {
             "job_id": job["job_id"],
             "clip": job["config"]["clip"],
             "video_url": f"/api/v1/jobs/{job['job_id']}/result/video" if video_exists else None,
             "video_available": video_exists,
+            "frame_url": f"/api/v1/jobs/{job['job_id']}/result/frame" if video_exists else None,
+            "source_video_url": f"/api/v1/jobs/{job['job_id']}/source/video" if source_exists else None,
+            "source_video_available": source_exists,
+            "stages": dict(job["config"].get("stages", {})),
             "caption": caption_text,
             "caption_frame_count": (
                 caption_payload.get("caption_frame_count", caption_payload.get("sampled_frame_count"))
@@ -579,7 +770,30 @@ class JobManager:
                 job["status"] = "cancelled"
                 job["progress"] = {"stage": "cancelled", "percent": 0}
                 job["updated_at"] = utc_now()
+                self._persist_job(job)
         return self.get_job(job_id)
+
+    def retry_job(self, job_id: str) -> dict:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ApiError(404, "job_not_found", "The requested job does not exist.")
+            if job["status"] not in {"failed", "cancelled"}:
+                raise ApiError(409, "invalid_job_state", "Only failed or cancelled jobs can be retried.")
+            if not job["input_path"].is_file():
+                raise ApiError(404, "source_not_found", "The original video is no longer available.")
+            input_name = job["input_name"]
+            config = dict(job["config"])
+            source_path = job["input_path"]
+
+        INCOMING_ROOT.mkdir(parents=True, exist_ok=True)
+        temporary_path = INCOMING_ROOT / f"{uuid4().hex}.upload"
+        try:
+            shutil.copyfile(source_path, temporary_path)
+            return self.create_job(temporary_path, input_name, config)
+        except OSError as exc:
+            temporary_path.unlink(missing_ok=True)
+            raise ApiError(500, "retry_source_copy_failed", f"Could not prepare the original video for retry: {exc}") from exc
 
     def get_result(self, job_id: str) -> dict:
         with self.lock:
@@ -598,6 +812,15 @@ class JobManager:
             if job["result"] is None or not job["output_path"].is_file():
                 raise ApiError(404, "result_not_found", "This job has no downloadable video output.")
             return job["output_path"]
+
+    def source_video_path(self, job_id: str) -> Path:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ApiError(404, "job_not_found", "The requested job does not exist.")
+            if not job["input_path"].is_file():
+                raise ApiError(404, "source_not_found", "This job has no source video available.")
+            return job["input_path"]
 
     def shutdown(self) -> None:
         self.executor.shutdown(wait=False, cancel_futures=True)
@@ -641,6 +864,14 @@ class ProductRequestHandler(SimpleHTTPRequestHandler):
                     and parts[4:] == ["result", "video"]):
                 self._send_video(self.manager.result_video_path(parts[3]))
                 return
+            if (len(parts) == 6 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
+                    and parts[4:] == ["result", "frame"]):
+                self._send_preview_frame(self.manager.result_video_path(parts[3]))
+                return
+            if (len(parts) == 6 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
+                    and parts[4:] == ["source", "video"]):
+                self._send_video(self.manager.source_video_path(parts[3]))
+                return
             if path.startswith("/api/"):
                 raise ApiError(404, "route_not_found", "The API route does not exist.")
             super().do_GET()
@@ -657,6 +888,10 @@ class ProductRequestHandler(SimpleHTTPRequestHandler):
             if (len(parts) == 5 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
                     and parts[4] == "cancel"):
                 self._send_json(200, self.manager.cancel_job(parts[3]))
+                return
+            if (len(parts) == 5 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
+                    and parts[4] == "retry"):
+                self._send_json(202, self.manager.retry_job(parts[3]))
                 return
             raise ApiError(404, "route_not_found", "The API route does not exist.")
         except ApiError as exc:
@@ -695,14 +930,79 @@ class ProductRequestHandler(SimpleHTTPRequestHandler):
         self._send_json(202, job)
 
     def _send_video(self, path: Path) -> None:
-        self.send_response(200)
+        file_size = path.stat().st_size
+        start = 0
+        end = file_size - 1
+        status = 200
+        range_header = self.headers.get("Range")
+        if range_header:
+            range_value = range_header.removeprefix("bytes=").strip()
+            left, separator, right = range_value.partition("-")
+            try:
+                if not range_header.startswith("bytes=") or not separator or "," in range_value:
+                    raise ValueError
+                if left:
+                    start = int(left)
+                    end = int(right) if right else file_size - 1
+                else:
+                    suffix_length = int(right)
+                    if suffix_length <= 0:
+                        raise ValueError
+                    start = max(0, file_size - suffix_length)
+                    end = file_size - 1
+                if start < 0 or start >= file_size or end < start:
+                    raise ValueError
+                end = min(end, file_size - 1)
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        content_length = end - start + 1
+        self.send_response(status)
         self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
-        self.send_header("Content-Length", str(path.stat().st_size))
-        self.send_header("Content-Disposition", 'attachment; filename="enhanced.mp4"')
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(content_length))
+        self.send_header("Content-Disposition", f'inline; filename="{path.name}"')
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         with path.open("rb") as source:
-            shutil.copyfileobj(source, self.wfile, length=1024 * 1024)
+            source.seek(start)
+            remaining = content_length
+            while remaining:
+                chunk = source.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def _send_preview_frame(self, path: Path) -> None:
+        import cv2
+
+        capture = cv2.VideoCapture(str(path))
+        try:
+            ok, frame = capture.read()
+        finally:
+            capture.release()
+        if not ok:
+            raise ApiError(500, "preview_unavailable", "The processed video frame could not be decoded.")
+        ok, encoded = cv2.imencode(".png", frame)
+        if not ok:
+            raise ApiError(500, "preview_unavailable", "The processed video frame could not be encoded.")
+        payload = encoded.tobytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Disposition", 'inline; filename="processed-frame.png"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def log_message(self, format, *args):
         print(f"[product-api] {self.address_string()} - {format % args}")
@@ -712,7 +1012,11 @@ def serve_product(host: str = "127.0.0.1", port: int = 8000,
                   max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES) -> None:
     manager = JobManager(max_upload_bytes=max_upload_bytes)
     handler_type = type("BoundProductRequestHandler", (ProductRequestHandler,), {"manager": manager})
-    server = ThreadingHTTPServer((host, port), handler_type)
+    try:
+        server = ThreadingHTTPServer((host, port), handler_type)
+    except OSError as exc:
+        manager.shutdown()
+        raise SystemExit(f"Could not start the local service at http://{host}:{port}/: {exc}") from exc
     try:
         print(f"LQVC product UI and API: http://{host}:{port}/")
         print("Press Ctrl+C to stop the local service.")

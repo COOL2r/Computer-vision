@@ -268,9 +268,228 @@ function jobStageName(stage) {
   return names[stage] || stage || "准备任务";
 }
 
-function renderJob(job, result = null) {
+function showMediaUnavailable(media, message) {
+  const pane = media.closest(".job-comparison-pane");
+  if (!pane || pane.querySelector(".job-comparison-unavailable")) return;
+  const placeholder = document.createElement("div");
+  placeholder.className = "job-comparison-unavailable";
+  placeholder.textContent = message;
+  media.remove();
+  pane.append(placeholder);
+}
+
+function createJobComparison(result) {
+  if (!result.source_video_url) return null;
+
+  const clip = result.clip || {};
+  const start = Math.max(0, Number(clip.start_seconds) || 0);
+  const end = Math.max(start, Number(clip.end_seconds) || start);
+  const frameRate = Number(clip.fps);
+  const frameDuration = Number.isFinite(frameRate) && frameRate > 0 ? 1 / frameRate : 0;
+  const singleFrame = Boolean(clip.single_frame) || end <= start;
+  const hasProcessedVideo = Boolean(result.video_url);
+  const comparison = document.createElement("section");
+  comparison.className = "job-comparison";
+  comparison.setAttribute("aria-label", "原视频与处理后视频对比");
+
+  const heading = document.createElement("div");
+  heading.className = "job-comparison-heading";
+  const title = document.createElement("strong");
+  title.textContent = "处理效果对比";
+  const range = document.createElement("span");
+  range.textContent = singleFrame
+    ? `单帧 · ${formatTime(start)}`
+    : `${formatTime(start, false)} — ${formatTime(end, false)}`;
+  heading.append(title, range);
+
+  const grid = document.createElement("div");
+  grid.className = "job-comparison-grid";
+  const createPane = (label, className) => {
+    const pane = document.createElement("figure");
+    pane.className = `job-comparison-pane ${className}`;
+    const caption = document.createElement("figcaption");
+    caption.textContent = label;
+    pane.append(caption);
+    grid.append(pane);
+    return pane;
+  };
+  const createVideoPane = ({ label, url, className }) => {
+    const pane = createPane(label, className);
+    const video = document.createElement("video");
+    video.src = url;
+    video.preload = "metadata";
+    video.playsInline = true;
+    video.controls = !singleFrame;
+    video.setAttribute("aria-label", `${label}视频预览`);
+    video.addEventListener("error", () => showMediaUnavailable(
+      video,
+      label === "原视频" ? "原视频预览加载失败，请检查源文件是否仍在本机。" : "处理后视频预览加载失败，可尝试下载结果文件。",
+    ), { once: true });
+    pane.append(video);
+    return video;
+  };
+  const sourceVideo = createVideoPane({ label: "原视频", url: result.source_video_url, className: "source" });
+  let processedVideo = null;
+  if (hasProcessedVideo) {
+    if (singleFrame && result.frame_url) {
+      const pane = createPane("处理后", "processed");
+      const frame = document.createElement("img");
+      frame.className = "job-comparison-frame";
+      frame.src = result.frame_url;
+      frame.alt = "处理后的单帧画面";
+      frame.loading = "lazy";
+      frame.addEventListener("error", () => showMediaUnavailable(frame, "处理后单帧加载失败，可尝试下载结果文件。"), { once: true });
+      pane.append(frame);
+    } else {
+      processedVideo = createVideoPane({ label: "处理后", url: result.video_url, className: "processed" });
+    }
+  } else {
+    const pane = createPane("处理后", "processed unavailable");
+    const placeholder = document.createElement("div");
+    placeholder.className = "job-comparison-unavailable";
+    const stages = result.stages || {};
+    const enhancementEnabled = Boolean(stages.super_resolution || stages.face_enhancement);
+    placeholder.textContent = enhancementEnabled
+      ? "处理后视频暂不可用，请检查任务状态或处理日志。"
+      : "本任务未开启画质增强或人脸增强，因此没有生成处理后视频。";
+    pane.append(placeholder);
+  }
+  let syncingPlayback = false;
+  let correctingSourceSeek = false;
+
+  const sourceRangeEnd = () => {
+    const videoDuration = Number.isFinite(sourceVideo.duration) ? sourceVideo.duration : end + frameDuration;
+    return Math.max(start, Math.min(videoDuration, end + frameDuration));
+  };
+  const clampSourceTime = () => {
+    if (correctingSourceSeek) return;
+    const upperBound = sourceRangeEnd();
+    const bounded = Math.min(upperBound, Math.max(start, sourceVideo.currentTime));
+    if (Math.abs(sourceVideo.currentTime - bounded) > Math.max(0.004, Math.min(0.015, frameDuration / 4 || 0.01))) {
+      correctingSourceSeek = true;
+      sourceVideo.currentTime = bounded;
+    }
+  };
+
+  sourceVideo.addEventListener("loadedmetadata", () => {
+    sourceVideo.currentTime = Math.min(start, Math.max(0, sourceVideo.duration - 0.01));
+  }, { once: true });
+  if (processedVideo) {
+    processedVideo.addEventListener("loadedmetadata", () => {
+      const firstFrameOffset = singleFrame ? Math.min(0.02, Math.max(0, processedVideo.duration / 2)) : 0;
+      processedVideo.currentTime = firstFrameOffset;
+    }, { once: true });
+  }
+
+  if (processedVideo && !singleFrame) {
+    const processedDuration = () => Number.isFinite(processedVideo.duration) ? processedVideo.duration : 0;
+    const syncTolerance = Math.max(0.01, Math.min(0.04, frameDuration ? frameDuration * 0.75 : 0.04));
+    const syncPosition = (toVideo, mappedTime) => {
+      if (!Number.isFinite(mappedTime) || !Number.isFinite(toVideo.duration)) return;
+      const targetTime = Math.max(0, Math.min(toVideo.duration, mappedTime));
+      if (Math.abs(toVideo.currentTime - targetTime) > syncTolerance) {
+        toVideo.currentTime = targetTime;
+      }
+    };
+    const syncProcessedFromSource = () => {
+      const offset = Math.min(sourceRangeEnd() - start, Math.max(0, sourceVideo.currentTime - start));
+      syncPosition(processedVideo, offset);
+    };
+    const syncSourceFromProcessed = () => {
+      const target = Math.min(sourceRangeEnd(), start + Math.max(0, processedVideo.currentTime));
+      syncPosition(sourceVideo, target);
+    };
+
+    sourceVideo.addEventListener("seeking", clampSourceTime);
+    sourceVideo.addEventListener("seeked", () => {
+      correctingSourceSeek = false;
+      syncProcessedFromSource();
+    });
+    sourceVideo.addEventListener("timeupdate", () => {
+      clampSourceTime();
+      const upperBound = sourceRangeEnd();
+      if (!sourceVideo.paused && sourceVideo.currentTime >= upperBound - Math.min(0.015, Math.max(0.004, frameDuration / 4))) {
+        if (sourceVideo.currentTime > upperBound) sourceVideo.currentTime = upperBound;
+        sourceVideo.pause();
+        processedVideo.pause();
+      }
+      syncProcessedFromSource();
+    });
+    processedVideo.addEventListener("timeupdate", () => {
+      syncSourceFromProcessed();
+    });
+    processedVideo.addEventListener("seeked", syncSourceFromProcessed);
+
+    const mirrorPlayback = async (fromVideo, toVideo, shouldPlay) => {
+      if (syncingPlayback) return;
+      syncingPlayback = true;
+      try {
+        if (shouldPlay) {
+          const fromIsSource = fromVideo === sourceVideo;
+          if (fromIsSource) {
+            let sourcePosition = Math.max(start, Math.min(sourceRangeEnd(), sourceVideo.currentTime));
+            if (sourcePosition >= sourceRangeEnd() - Math.min(0.02, frameDuration / 2 || 0.01)) {
+              sourcePosition = start;
+              sourceVideo.currentTime = start;
+              processedVideo.currentTime = 0;
+            }
+            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) {
+              sourceVideo.currentTime = sourcePosition;
+            }
+            const outputPosition = Math.max(0, Math.min(processedDuration(), sourcePosition - start));
+            if (Math.abs(processedVideo.currentTime - outputPosition) > syncTolerance) {
+              processedVideo.currentTime = outputPosition;
+            }
+          } else {
+            let outputPosition = Math.max(0, Math.min(processedDuration(), processedVideo.currentTime));
+            if (outputPosition >= processedDuration() - Math.min(0.02, frameDuration / 2 || 0.01)) {
+              outputPosition = 0;
+              processedVideo.currentTime = 0;
+            }
+            const sourcePosition = Math.min(sourceRangeEnd(), start + outputPosition);
+            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) {
+              sourceVideo.currentTime = sourcePosition;
+            }
+          }
+          await toVideo.play();
+        } else {
+          toVideo.pause();
+        }
+      } catch {
+        // Keep the comparison visible when a browser blocks autoplay on the paired video.
+      } finally {
+        syncingPlayback = false;
+      }
+    };
+    for (const [fromVideo, toVideo] of [[sourceVideo, processedVideo], [processedVideo, sourceVideo]]) {
+      fromVideo.addEventListener("play", () => void mirrorPlayback(fromVideo, toVideo, true));
+      fromVideo.addEventListener("pause", () => void mirrorPlayback(fromVideo, toVideo, false));
+    }
+  }
+
+  const hint = document.createElement("small");
+  hint.className = "job-comparison-hint";
+  hint.textContent = !hasProcessedVideo
+    ? "启用超分辨率或人脸增强后，完成任务即可查看处理前后对比。"
+    : singleFrame
+      ? "原视频定位到所选时刻，右侧显示处理后的单帧。"
+      : "播放或拖动任一侧，两侧会按所选区间同步对齐。";
+  comparison.append(heading, grid, hint);
+  return comparison;
+}
+
+function syncJobListState() {
   const list = byId("jobList");
   const emptyState = document.querySelector(".empty-state");
+  const count = list.querySelectorAll(":scope > .job-card").length;
+  const countBadge = document.querySelector(".nav-count");
+  if (countBadge) countBadge.textContent = String(count);
+  list.classList.toggle("hidden", count === 0);
+  if (emptyState) emptyState.classList.toggle("hidden", count > 0);
+}
+
+function renderJob(job, result = null) {
+  const list = byId("jobList");
   let card = byId(`job-${job.job_id}`);
   if (!card) {
     card = document.createElement("article");
@@ -279,7 +498,7 @@ function renderJob(job, result = null) {
     card.innerHTML = `
       <div class="job-card-head"><div><strong class="job-name"></strong><small class="job-time"></small></div><span class="job-status"></span></div>
       <div class="job-progress"><i></i></div>
-      <div class="job-card-foot"><span class="job-stage"></span><button class="job-cancel" type="button">取消</button></div>
+      <div class="job-card-foot"><span class="job-stage"></span><div class="job-actions"><button class="job-cancel" type="button">取消</button><button class="job-retry" type="button">重新运行</button></div></div>
       <div class="job-error" hidden></div>
       <div class="job-result" hidden></div>`;
     card.querySelector(".job-cancel").addEventListener("click", async () => {
@@ -292,10 +511,21 @@ function renderJob(job, result = null) {
         cancelButton.disabled = false;
       }
     });
+    card.querySelector(".job-retry").addEventListener("click", async () => {
+      const retryButton = card.querySelector(".job-retry");
+      retryButton.disabled = true;
+      try {
+        const retry = await api.retryJob(job.job_id);
+        renderJob(retry);
+        showToast("已创建重试任务，原记录已保留");
+        void trackJob(retry.job_id);
+      } catch (error) {
+        showToast(error.message || "重新运行失败");
+        retryButton.disabled = false;
+      }
+    });
     list.prepend(card);
   }
-  list.classList.remove("hidden");
-  emptyState.classList.add("hidden");
   card.querySelector(".job-name").textContent = job.input_name || "视频任务";
   card.querySelector(".job-time").textContent = job.created_at
     ? new Date(job.created_at).toLocaleString()
@@ -311,6 +541,9 @@ function renderJob(job, result = null) {
   const cancelButton = card.querySelector(".job-cancel");
   cancelButton.hidden = !["queued", "running"].includes(status);
   cancelButton.disabled = false;
+  const retryButton = card.querySelector(".job-retry");
+  retryButton.hidden = !["failed", "cancelled"].includes(status);
+  retryButton.disabled = false;
   const error = card.querySelector(".job-error");
   error.hidden = !job.error;
   error.textContent = job.error || "";
@@ -319,6 +552,8 @@ function renderJob(job, result = null) {
   if (result) {
     resultBox.replaceChildren();
     resultBox.hidden = false;
+    const comparison = createJobComparison(result);
+    if (comparison) resultBox.append(comparison);
     if (result.video_url) {
       const link = document.createElement("a");
       link.href = result.video_url;
@@ -335,6 +570,7 @@ function renderJob(job, result = null) {
       resultBox.textContent = "任务完成。";
     }
   }
+  syncJobListState();
 }
 
 async function trackJob(jobId) {
@@ -378,6 +614,12 @@ function applyCapabilities(capabilities) {
     if (!available) control.checked = false;
     status.textContent = available ? "后端已就绪" : "后端暂不可用";
   }
+  const device = String(capabilities.device || "unknown").toLowerCase();
+  const isCuda = device.startsWith("cuda");
+  byId("deviceDescription").textContent = isCuda
+    ? `本机后端目标设备：${device.toUpperCase()}`
+    : `本机后端目标设备：${device === "unknown" ? "未报告" : device.toUpperCase()}`;
+  byId("devicePill").textContent = isCuda ? "GPU · CUDA" : "CPU 配置";
   syncFlowNodes();
 }
 
@@ -396,6 +638,8 @@ function restoreOfflineStageState() {
     control.disabled = false;
     control.closest(".stage-row").querySelector(".stage-status").textContent = "接口待接入";
   }
+  byId("deviceDescription").textContent = "等待本机后端连接";
+  byId("devicePill").textContent = "未连接";
   syncFlowNodes();
 }
 
@@ -423,12 +667,14 @@ async function checkApi() {
         }
       }
     }
-  } catch {
+  } catch (error) {
     state.capabilities = null;
     restoreOfflineStageState();
     status.classList.remove("connected");
     byId("connectionText").textContent = "后端未连接";
-    byId("bannerText").textContent = "任务 API 尚未连接。你可以先选择视频和调整参数，接入后端后即可提交处理。";
+    byId("bannerText").textContent = error?.message
+      ? `任务 API 连接失败：${error.message}`
+      : "任务 API 连接失败，请检查本机服务是否已启动。";
   }
 }
 

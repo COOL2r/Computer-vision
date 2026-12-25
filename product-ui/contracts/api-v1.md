@@ -33,7 +33,7 @@ The server validates and probes the uploaded video, maps the selected clip secon
 
 ## `GET /jobs`
 
-Return up to 50 jobs known to the current server process, newest first.
+Return up to 50 persisted jobs, newest first. The task count in the UI is the number of records in this response.
 
 The response is an object with a `jobs` array. Each item has the same public fields as `GET /jobs/{job_id}`.
 
@@ -44,6 +44,7 @@ The UI config contains `preset`, `stages` (`super_resolution`, `face_enhancement
   "clip": {
     "start_seconds": 32.5,
     "end_seconds": 47.25,
+    "fps": 29.97,
     "single_frame": false
   }
 }
@@ -68,9 +69,19 @@ The UI config contains `preset`, `stages` (`super_resolution`, `face_enhancement
 
 Request cancellation. Return the updated job representation. Terminal jobs may return `409` with a stable error object.
 
+## `POST /jobs/{job_id}/retry`
+
+Create a new queued job from the original local video, clip selection, and processing configuration. Only failed or cancelled jobs can be retried. The original record and any partial output remain unchanged.
+
 ## `GET /jobs/{job_id}/result`
 
-Return the selected source range, generated caption (when enabled), and a same-origin `video_url` when an enhanced video exists. Use `GET /jobs/{job_id}/result/video` to download the video. A failed task can still expose an enhanced video if enhancement finished before a later stage failed.
+Return the selected source range, source frame rate, generated caption (when enabled), processing-stage flags, a same-origin `source_video_url`, and a `video_url` when an enhanced video exists. For single-frame jobs, `frame_url` points to a PNG preview decoded from the processed output, so the result does not depend on browser playback of a one-frame MP4. For video segments, the comparison players are constrained to the selected interval and mapped by relative time. Use `GET /jobs/{job_id}/result/video` to download the processed video. A failed task can still expose an enhanced video if enhancement finished before a later stage failed.
+
+`GET /jobs/{job_id}/source/video` streams the uploaded source video for comparison. Both video routes support a single HTTP byte range (`Range: bytes=...`) so the browser can seek without downloading the entire video first. They return `Accept-Ranges: bytes`; invalid or unsatisfiable ranges return `416` with `Content-Range: bytes */{size}`.
+
+`GET /jobs/{job_id}/result/frame` decodes and returns the first processed frame as `image/png` for single-frame previews.
+
+Job state is saved atomically in `outputs/jobs/{job_id}/job.json`. Successful, failed, and cancelled records are restored after a service restart. A job that was queued or running during restart is restored as failed with an interruption message; the service does not resume a partially completed GPU process automatically.
 
 ## Error shape
 

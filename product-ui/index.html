@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f4f6f8">
   <title>清晰视界 · 视频实验台</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./comparison.css">
 </head>
 <body>
   <div class="app-shell">
@@ -173,7 +174,7 @@
               <div class="range-ends"><span>简洁</span><span>详细</span></div>
               <div class="divider"></div>
               <div class="config-line"><div><span class="config-icon language-icon">文</span><span><strong>输出语言</strong><small>描述文本语言</small></span></div><select id="languageSelect" class="small-select"><option value="zh">中文</option><option value="en">English</option></select></div>
-              <div class="config-line device-line"><div><span class="config-icon device-icon">▣</span><span><strong>推理设备</strong><small>由本地后端配置</small></span></div><span class="device-pill">后端</span></div>
+              <div class="config-line device-line"><div><span class="config-icon device-icon">▣</span><span><strong>推理设备</strong><small id="deviceDescription">正在读取本地后端配置</small></span></div><span class="device-pill" id="devicePill">检查中</span></div>
               <div class="model-card"><div class="model-logo">Q</div><div><strong>Qwen2-VL-2B-Instruct</strong><small>多模态视频描述模型</small></div><span class="model-dot"></span></div>
             </section>
 

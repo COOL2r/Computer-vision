@@ -26,6 +26,7 @@ export function createApiClient(baseUrl = DEFAULT_BASE_URL) {
     },
     getJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}`),
     cancelJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+    retryJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" }),
     getJobResult: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}/result`),
   };
 }
