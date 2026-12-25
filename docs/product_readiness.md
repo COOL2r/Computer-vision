@@ -33,10 +33,11 @@
   --start-seconds 0 `
   --end-seconds 10 `
   --stages sr caption `
-  --jobs 3
+  --jobs 3 `
+  --report outputs\stress-report.json
 ```
 
-`--submit` 会实际创建 GPU 处理任务并在 `outputs/jobs/` 留下结果文件。脚本报告每个任务的终态、耗时和失败信息。超时后任务仍留在本机队列中，需在界面检查或取消。
+`--submit` 会实际创建 GPU 处理任务并在 `outputs/jobs/` 留下结果文件。脚本报告每个任务的终态、耗时和失败信息，并采样 GPU 显存与系统可用内存；指定 `--report` 时将汇总和采样点写入 JSON。GPU 显存数据需要 `nvidia-smi` 可用。超时后任务仍留在本机队列中，需在界面检查或取消。
 
 ## 发布前验收矩阵
 

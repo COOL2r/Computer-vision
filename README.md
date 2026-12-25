@@ -9,7 +9,7 @@ Communication Systems*, IEEE Access 2024（参考文献清单见 [docs/参考文
 
 ## 系统架构
 
-工程模块边界、帧数据契约、错误处理、资源管理和演进顺序见 [docs/architecture.md](docs/architecture.md)。下图是功能流程；其中多个模型阶段仍为待实现接口。
+工程模块边界、错误处理、资源管理和演进顺序见 [docs/architecture.md](docs/architecture.md)。下图展示当前 CLI 和本地产品 API 使用的主处理流程。
 
 ```
 输入视频
@@ -36,29 +36,18 @@ Communication Systems*, IEEE Access 2024（参考文献清单见 [docs/参考文
 ## 目录结构
 
 ```
-low_quality_video_system/
-├── README.md
-├── requirements.txt
-├── configs/default.yaml          # 管线配置（各阶段开关、模型选择）
-├── data/                         # 数据集（见 data/README.md）
+Computer-vision/
+├── README.md                     # 项目说明与快速开始
+├── requirements.txt              # Python 依赖
+├── configs/                      # 默认配置及阶段基线
+├── data/                         # 本地样本（不随仓库分发）
+├── docs/                         # 架构、部署和验收说明
+├── product-ui/                   # 产品界面、API 客户端与接口契约
+├── scripts/                      # 推理、服务和环境工具
+├── src/lqvc/                     # 配置、推理、视频 I/O 与本地 API
+├── tests/                        # 任务状态自动化检查
 ├── weights/                      # 预训练权重（不入库）
-├── outputs/                      # 退化视频 / 增强结果
-├── docs/
-│   ├── project_plan.md           # 项目框架安排与进度计划
-│   ├── implementation_roadmap.md # 当前实施顺序、交付物与验收门槛
-│   ├── quality_classifier.md     # 未来可选扩展说明，不含可运行训练代码
-│   └── 参考文献.md                # 参考文献清单
-├── scripts/
-│   ├── simulate_degradation.py   # 生成 HO/MO/LO/HD/MD/LD 六种退化条件
-│   └── run_pipeline.py           # 端到端运行入口
-└── src/lqvc/
-    ├── config.py                 # 配置加载
-    ├── degrade.py                # 退化模拟（HEVC QP + 下采样）
-    ├── io.py                     # 视频读写
-    ├── pipeline.py               # 主路线编排
-    ├── sr_enhancer.py            # 全局超分
-    ├── face_enhancer.py          # 人脸增强（新增）
-    └── captioner.py              # 视频描述
+└── outputs/                      # 本地处理结果（不入库）
 ```
 
 ## 可选扩展：质量分类
@@ -105,9 +94,10 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [x] 主路线固定为单一 SR + CodeFormer + Qwen2-VL，不依赖质量分类
 - [x] 本机部署说明、描述依赖清单与环境预检脚本
 - [x] SR、CodeFormer 与 Qwen2-VL 的 30 帧 CUDA 短片串联
+- [x] 本地产品 UI/API：选区提交、任务进度、取消/重试、结果对比与任务记录恢复
 - [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
 - [ ] S2VT 论文基线与指标评测脚本
-- [ ] P4 长视频边界、变帧率音画同步与产品级错误恢复
+- [ ] 产品验收：长视频边界、变帧率音画同步、媒体兼容性和 GPU 队列压力
 
 产品界面和本地 API 服务入口见 [product-ui/README.md](product-ui/README.md)。在本地环境中运行 `.\.venv\Scripts\python.exe scripts\serve_product.py`，浏览器打开 `http://127.0.0.1:8000`；API 任务可提交选定视频区间并调用现有流式推理脚本。
 

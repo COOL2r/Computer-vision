@@ -685,7 +685,7 @@ async function submitJob() {
     return;
   }
   if (!state.capabilities) {
-    showToast("界面配置已就绪，任务 API 尚未接入，暂不能启动推理");
+    showToast("本机后端未连接，请先启动产品服务后再提交任务");
     return;
   }
   const issue = fileIssue(state.file);

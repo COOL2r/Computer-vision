@@ -41,7 +41,7 @@
 ## 3. 目录结构与模块职责
 
 ```
-low_quality_video_system/
+Computer-vision/
 ├── README.md
 ├── requirements.txt
 ├── configs/default.yaml          # 各阶段开关与模型选择

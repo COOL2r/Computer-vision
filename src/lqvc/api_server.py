@@ -688,12 +688,14 @@ class JobManager:
                 job["progress"] = {"stage": "completed", "percent": 100}
                 job["updated_at"] = utc_now()
                 self._persist_job(job)
+            self._write_fallback_manifest(job)
         except JobCancelled:
             with self.lock:
                 job["status"] = "cancelled"
                 job["progress"] = {"stage": "cancelled", "percent": job["progress"]["percent"]}
                 job["updated_at"] = utc_now()
                 self._persist_job(job)
+            self._write_fallback_manifest(job)
         except Exception as exc:
             with self.lock:
                 job["status"] = "failed"
@@ -706,6 +708,86 @@ class JobManager:
                 except Exception:
                     job["result"] = None
                 self._persist_job(job)
+            self._write_fallback_manifest(job)
+
+    def _write_fallback_manifest(self, job: dict) -> None:
+        """Persist a common run summary when a stage script did not write one."""
+        manifest_path = job["manifest_path"]
+        if manifest_path.is_file():
+            return
+
+        config = job["config"]
+        clip = config.get("clip") or {}
+        input_info = config.get("source") or {}
+        output_info = None
+        if job["output_path"].is_file():
+            try:
+                output_info = io.probe_video(job["output_path"])
+            except Exception:
+                output_info = None
+
+        source_audio = None
+        output_audio = None
+        if job["output_path"].is_file():
+            try:
+                source_audio = io.has_audio_stream(job["input_path"])
+                output_audio = io.has_audio_stream(job["output_path"])
+            except Exception:
+                pass
+        if source_audio is False:
+            audio_status = "no_source_audio"
+        elif source_audio is True and output_audio is True:
+            audio_status = "preserved"
+        elif source_audio is True and output_audio is False:
+            audio_status = "missing"
+        else:
+            audio_status = "unverified"
+
+        caption_payload = None
+        if job["caption_path"].is_file():
+            try:
+                caption_payload = json.loads(job["caption_path"].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                caption_payload = None
+
+        output = None
+        if job["output_path"].is_file():
+            output = {
+                "path": str(job["output_path"]),
+                **(output_info or {}),
+                "audio_status": audio_status,
+                "source_audio_preserved": source_audio is True and output_audio is True,
+            }
+        manifest = {
+            "run_id": job["job_id"],
+            "status": job["status"],
+            "started_at": job["created_at"],
+            "completed_at": job["updated_at"],
+            "input_name": job["input_name"],
+            "input": {"path": str(job["input_path"]), **input_info},
+            "processing_mode": "api_selected_range",
+            "selection": {
+                "start_frame": clip.get("start_frame"),
+                "requested_end_frame": clip.get("end_frame"),
+                "effective_end_frame": clip.get("end_frame"),
+                "end_frame_inclusive": True,
+                "processed_frames": (output_info or {}).get("frame_count"),
+            },
+            "device": self.base_config["project"]["device"],
+            "stage_selection": dict(config.get("stages", {})),
+            "output": output,
+            "caption": (caption_payload or {}).get("caption"),
+            "caption_frame_count": (caption_payload or {}).get("caption_frame_count"),
+            "error": job["error"],
+        }
+        try:
+            io.write_manifest(manifest, manifest_path)
+        except Exception as exc:
+            try:
+                with (job["work_dir"] / "worker.log").open("a", encoding="utf-8") as log:
+                    log.write(f"Could not write API run manifest: {type(exc).__name__}: {exc}\n")
+            except OSError:
+                pass
 
     def _build_result(self, job: dict) -> dict:
         caption_text = None
