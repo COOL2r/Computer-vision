@@ -99,7 +99,7 @@ python scripts/run_pipeline.py --input demo.mp4 --config configs/caption_baselin
 - [x] 产品媒体错误处理：无法解码的上传返回明确的 422 `invalid_video` 错误
 - [ ] P3 时序稳定处理与复原效果评测；GFPGAN 暂未接入
 - [ ] S2VT 论文基线与指标评测脚本
-- [ ] 产品验收剩余项：长区间资源/取消、跨浏览器交互和完整模型组合压力测试
+- [ ] 可选部署强化：长时负载与取消、跨浏览器交互和完整模型组合压力测试（不阻塞本机单用户 MVP）
 
 产品界面和本地 API 服务入口见 [product-ui/README.md](product-ui/README.md)。在本地环境中运行 `.\.venv\Scripts\python.exe scripts\serve_product.py`，浏览器打开 `http://127.0.0.1:8000`；API 任务可提交选定视频区间并调用现有流式推理脚本。
 
