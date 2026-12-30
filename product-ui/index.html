@@ -103,7 +103,7 @@
               <span class="hero-chip"><svg class="icon" aria-hidden="true"><use href="#i-device"></use></svg>GPU 队列串行</span>
             </div>
           </div>
-          <div class="hero-flow" aria-label="三阶段视频处理流程预览">
+          <div class="hero-flow" aria-label="四阶段视频处理流程预览">
             <div class="hero-flow-label"><span class="live-pulse" aria-hidden="true"></span>PIPELINE MAP <b>点节点切换阶段</b></div>
             <div class="hero-flow-track">
               <button class="flow-node" type="button" data-stage="stageSr" aria-label="切换全局画质增强" aria-pressed="false" title="切换全局画质增强"><i><svg class="icon" aria-hidden="true"><use href="#i-restore"></use></svg></i><small>画质增强</small></button>
@@ -111,6 +111,8 @@
               <button class="flow-node" type="button" data-stage="stageFace" aria-label="切换人脸检测与复原" aria-pressed="false" title="切换人脸检测与复原"><i><svg class="icon" aria-hidden="true"><use href="#i-face"></use></svg></i><small>人脸复原</small></button>
               <span class="flow-link" aria-hidden="true"></span>
               <button class="flow-node" type="button" data-stage="stageCaption" aria-label="切换视频描述" aria-pressed="false" title="切换视频描述"><i><svg class="icon" aria-hidden="true"><use href="#i-caption"></use></svg></i><small>视频描述</small></button>
+              <span class="flow-link" aria-hidden="true"></span>
+              <button class="flow-node" type="button" data-stage="stageIdentity" aria-label="切换匿名人脸轨迹" aria-pressed="false" title="切换匿名人脸轨迹"><i><svg class="icon" aria-hidden="true"><use href="#i-face"></use></svg></i><small>匿名轨迹</small></button>
             </div>
           </div>
         </section>
@@ -213,7 +215,21 @@
                   <span class="stage-symbol caption-symbol" aria-hidden="true"><svg class="icon"><use href="#i-caption"></use></svg></span>
                   <span class="stage-copy"><strong>视频描述</strong><small>Qwen2-VL 按时间顺序概括视频主要内容</small></span>
                   <span class="stage-status is-pending">检查中…</span>
-                  <span class="switch-wrap"><input id="stageCaption" type="checkbox" role="switch" aria-label="视频描述" checked><i class="switch" aria-hidden="true"></i></span>
+                  <span class="switch-wrap"><input id="stageCaption" type="checkbox" role="switch" aria-label="视频描述"><i class="switch" aria-hidden="true"></i></span>
+                </label>
+                <label class="stage-row" for="stageIdentity">
+                  <span class="stage-number" aria-hidden="true">04</span>
+                  <span class="stage-symbol identity-symbol" aria-hidden="true"><svg class="icon"><use href="#i-face"></use></svg></span>
+                  <span class="stage-copy"><strong>匿名人脸轨迹</strong><small>YuNet + SFace 在选定区间内关联人脸，输出 track 编号，不匹配姓名</small></span>
+                  <span class="stage-status is-pending">检查中…</span>
+                  <span class="switch-wrap"><input id="stageIdentity" type="checkbox" role="switch" aria-label="匿名人脸轨迹"><i class="switch" aria-hidden="true"></i></span>
+                </label>
+                <label class="stage-row" for="stageKeyframePreview">
+                  <span class="stage-number" aria-hidden="true">05</span>
+                  <span class="stage-symbol identity-symbol" aria-hidden="true"><svg class="icon"><use href="#i-face"></use></svg></span>
+                  <span class="stage-copy"><strong>关键帧预览</strong><small>约每秒抽样一次，按匿名人物轨迹挑选代表帧，最多 8 张查看原图与增强图</small></span>
+                  <span class="stage-status is-pending">检查中…</span>
+                  <span class="switch-wrap"><input id="stageKeyframePreview" type="checkbox" role="switch" aria-label="关键帧预览" checked><i class="switch" aria-hidden="true"></i></span>
                 </label>
               </div>
               <section class="face-config" id="faceConfig" hidden aria-label="人脸处理配置">
@@ -232,7 +248,29 @@
                 <input class="range-input face-range fidelity-range" id="faceFidelity" type="range" min="0.30" max="1.00" step="0.05" value="0.70">
                 <div class="face-config-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>仅对人脸区域做检测、对齐、复原与融合，不进行身份识别。</span></div>
               </section>
-              <div class="workflow-note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>选中阶段由本地 API 调度，GPU 任务按队列串行处理。</span></div>
+              <section class="face-config identity-config" id="identityTrackingConfig" hidden aria-label="匿名轨迹配置">
+                <div class="face-config-head">
+                  <div class="face-art" aria-hidden="true"><i></i><b></b><span></span></div>
+                  <div><strong>ANONYMOUS TRACKING</strong><small>检测 → 特征 → 轨迹关联</small></div>
+                  <span class="face-config-tag">实验功能</span>
+                </div>
+                <div class="face-options-grid">
+                  <label class="face-field"><span>检测节奏</span><select id="trackingSampleEveryFrames" aria-describedby="trackingSampleHelp"><option value="5" selected>推荐：适合大多数视频</option><option value="10">更快：画面较稳定、动作较少</option><option value="2">更细：经常转头或短暂遮挡</option><option value="1">逐帧：短视频精细检查，最耗时</option></select></label>
+                </div>
+                <small class="tracking-sample-help" id="trackingSampleHelp">均衡速度和连续性；25–30 FPS 视频约每 0.17–0.20 秒检测一次。</small>
+                <label class="tracking-relink-option"><input id="trackingRelinkEnabled" type="checkbox"><span>尝试跨镜头或长间隔重连（实验）</span></label>
+                <label class="face-field tracking-relink-gap"><span>重连最大间隔（源帧）</span><input id="trackingRelinkMaxGapFrames" type="number" min="49" max="10000" step="1" value="300" disabled></label>
+                <div class="face-config-foot"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>结果是同一视频内的匿名轨迹编号；关联阈值尚未用本项目标注集校准，不能作为真实身份识别准确率。</span></div>
+              </section>
+              <section class="face-config identity-config" id="keyframePreviewConfig" hidden aria-label="关键帧预览说明">
+                <div class="face-config-head">
+                  <div class="face-art" aria-hidden="true"><i></i><b></b><span></span></div>
+                  <div><strong>KEYFRAME PREVIEW</strong><small>抽样检测 → 匿名分组 → 代表帧复原</small></div>
+                  <span class="face-config-tag">最多 8 张 · 约每秒抽样</span>
+                </div>
+                <div class="face-config-foot"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>每条匿名轨迹最多选两帧；角度提示由人脸关键点估算。关键帧预览展示静帧效果，不能单独代表整段视频的时序稳定性。</span></div>
+              </section>
+              <div class="workflow-note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>默认只复原入选关键帧；关闭关键帧且没有其他阶段时，自动切换为整段画质增强（超分 + 人脸复原）。GPU 任务按队列串行处理。</span></div>
             </section>
           </div>
 
@@ -249,6 +287,7 @@
                     <option value="caption">视频描述基线</option>
                     <option value="enhance">画质增强（超分 + 人脸）</option>
                     <option value="full">全流程（增强 + 描述）</option>
+                    <option value="keyframes" selected>关键帧演示（人物对比）</option>
                     <option value="custom">自定义流程</option>
                   </select>
                   <svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg>

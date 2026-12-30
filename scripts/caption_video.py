@@ -142,6 +142,8 @@ def main() -> int:
     if not frames:
         raise RuntimeError("No frames were decoded for captioning.")
 
+    print("[progress] progress 1/3", flush=True)
+    print("[phase] caption_model_load", flush=True)
     model_started = perf_counter()
     captioner = VideoCaptioner(
         method=caption_cfg["method"],
@@ -154,9 +156,12 @@ def main() -> int:
         focus_options=focus_options,
     )
     model_load_seconds = perf_counter() - model_started
+    print("[progress] progress 2/3", flush=True)
+    print("[phase] caption_generation", flush=True)
     inference_started = perf_counter()
     caption = captioner.caption(frames, fps, timestamps=timestamps, prior_context=prior_context)
     inference_seconds = perf_counter() - inference_started
+    print("[progress] progress 3/3", flush=True)
 
     result = {
         "run_id": uuid4().hex,

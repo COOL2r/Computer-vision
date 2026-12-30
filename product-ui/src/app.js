@@ -8,6 +8,8 @@ const ACTIVE_STATUSES = new Set(["queued", "running"]);
 const POLL_INTERVAL_MS = 1200;
 const MAX_POLL_FAILURES = 5;
 const SETTINGS_STORAGE_KEY = "lqvc.product-ui.settings.v1";
+const TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY = "lqvc.product-ui.tracking-sample-default.v2";
+const KEYFRAME_DEFAULT_MIGRATION_KEY = "lqvc.product-ui.keyframe-default.v3";
 const DEFAULT_VIDEO_TYPES = new Set(["mp4", "mov", "mkv", "avi"]);
 const MIME_VIDEO_TYPES = new Map([
   ["video/mp4", "mp4"],
@@ -20,12 +22,15 @@ const STAGE_CONTROLS = [
   ["stageSr", "super_resolution", "画质增强"],
   ["stageFace", "face_enhancement", "人脸复原"],
   ["stageCaption", "caption", "视频描述"],
+  ["stageIdentity", "identity_tracking", "匿名轨迹"],
+  ["stageKeyframePreview", "keyframe_preview", "关键帧预览"],
 ];
 
 const PRESETS = {
-  caption: { super_resolution: false, face_enhancement: false, caption: true },
-  enhance: { super_resolution: true, face_enhancement: true, caption: false },
-  full: { super_resolution: true, face_enhancement: true, caption: true },
+  caption: { super_resolution: false, face_enhancement: false, caption: true, identity_tracking: false, keyframe_preview: false },
+  enhance: { super_resolution: true, face_enhancement: true, caption: false, identity_tracking: false, keyframe_preview: false },
+  full: { super_resolution: true, face_enhancement: true, caption: true, identity_tracking: false, keyframe_preview: false },
+  keyframes: { super_resolution: false, face_enhancement: false, caption: false, identity_tracking: false, keyframe_preview: true },
 };
 
 const STATUS_LABELS = {
@@ -277,6 +282,8 @@ function currentConfig() {
       super_resolution: byId("stageSr").checked,
       face_enhancement: byId("stageFace").checked,
       caption: byId("stageCaption").checked,
+      identity_tracking: byId("stageIdentity").checked,
+      keyframe_preview: byId("stageKeyframePreview").checked,
     },
     caption: {
       max_frames: Number(byId("frameCount").value),
@@ -288,6 +295,11 @@ function currentConfig() {
       restorer: byId("faceRestorer").value,
       confidence_threshold: Number(byId("faceConfidence").value),
       fidelity: Number(byId("faceFidelity").value),
+    },
+    tracking: {
+      sample_every_frames: Number(byId("trackingSampleEveryFrames").value),
+      relink_enabled: byId("trackingRelinkEnabled").checked,
+      relink_max_gap_frames: Number(byId("trackingRelinkMaxGapFrames").value),
     },
     clip: {
       start_seconds: state.clipStart,
@@ -308,9 +320,27 @@ function saveSettings() {
 function loadSavedSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) {
+      localStorage.setItem(TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY, "done");
+      localStorage.setItem(KEYFRAME_DEFAULT_MIGRATION_KEY, "done");
+      return null;
+    }
     const saved = JSON.parse(raw);
-    return saved && typeof saved === "object" ? saved : null;
+    if (!saved || typeof saved !== "object") return null;
+    if (localStorage.getItem(TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY) !== "done") {
+      if (saved.tracking?.sample_every_frames === 1) {
+        saved.tracking.sample_every_frames = 5;
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      }
+      localStorage.setItem(TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY, "done");
+    }
+    if (localStorage.getItem(KEYFRAME_DEFAULT_MIGRATION_KEY) !== "done") {
+      saved.preset = "keyframes";
+      saved.stages = { ...PRESETS.keyframes };
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      localStorage.setItem(KEYFRAME_DEFAULT_MIGRATION_KEY, "done");
+    }
+    return saved;
   } catch {
     return null;
   }
@@ -319,6 +349,17 @@ function loadSavedSettings() {
 function setSelectValue(select, value, fallback) {
   const options = [...select.options].map((option) => option.value);
   select.value = options.includes(value) ? value : fallback;
+}
+
+function updateTrackingSampleHelp() {
+  const help = byId("trackingSampleHelp");
+  const messages = {
+    1: "每个视频帧都检测，适合短视频精细检查；处理时间最长。",
+    2: "25–30 FPS 视频约每 0.07–0.08 秒检测一次；适合快速转头或频繁遮挡，处理会更慢。",
+    5: "均衡速度和连续性；25–30 FPS 视频约每 0.17–0.20 秒检测一次，适合大多数视频。",
+    10: "25–30 FPS 视频约每 0.33–0.40 秒检测一次；画面稳定时更快，但可能漏掉短暂转头。",
+  };
+  help.textContent = messages[Number(byId("trackingSampleEveryFrames").value)] || messages[5];
 }
 
 function restoreSavedSettings() {
@@ -342,6 +383,15 @@ function restoreSavedSettings() {
   setSelectValue(byId("faceRestorer"), face.restorer, "codeformer");
   byId("faceConfidence").value = String(clampNumber(face.confidence_threshold, 0.3, 0.95, 0.65));
   byId("faceFidelity").value = String(clampNumber(face.fidelity, 0.3, 1, 0.7));
+  const tracking = saved.tracking || {};
+  const sampleEvery = Math.round(clampNumber(tracking.sample_every_frames, 1, 10, 5));
+  setSelectValue(byId("trackingSampleEveryFrames"), String(sampleEvery), "5");
+  updateTrackingSampleHelp();
+  byId("trackingRelinkEnabled").checked = tracking.relink_enabled === true;
+  byId("trackingRelinkMaxGapFrames").value = String(
+    Math.round(clampNumber(tracking.relink_max_gap_frames, 49, 10000, 300)),
+  );
+  byId("trackingRelinkMaxGapFrames").disabled = !byId("trackingRelinkEnabled").checked;
   const presetSelect = byId("presetSelect");
   const savedPreset = typeof saved.preset === "string" && [...presetSelect.options].some((option) => option.value === saved.preset)
     ? saved.preset
@@ -381,7 +431,9 @@ function resetToDefaults() {
   byId("faceRestorer").value = "codeformer";
   byId("faceConfidence").value = "0.65";
   byId("faceFidelity").value = "0.70";
-  applyPreset("caption");
+  byId("trackingSampleEveryFrames").value = "5";
+  updateTrackingSampleHelp();
+  applyPreset("keyframes");
 }
 
 function applyCaptionAvailability(captionEnabled) {
@@ -424,21 +476,30 @@ function updateSummary() {
 
 function syncFlowNodes() {
   const nodes = [...document.querySelectorAll(".flow-node[data-stage]")];
-  const enabled = nodes.map((node) => {
-    const control = byId(node.dataset.stage);
+  const enabled = STAGE_CONTROLS.map(([controlId]) => {
+    const control = byId(controlId);
     const available = !control.disabled;
-    node.disabled = !available;
     control.closest(".stage-row").classList.toggle("is-on", control.checked && available);
     return control.checked && available;
   });
-  const activeIndex = enabled.lastIndexOf(true);
+  const flowStageIndices = nodes.map((node) => STAGE_CONTROLS.findIndex(([controlId]) => controlId === node.dataset.stage));
+  const activeIndex = flowStageIndices.reduce(
+    (last, stageIndex, nodeIndex) => enabled[stageIndex] ? nodeIndex : last,
+    -1,
+  );
   nodes.forEach((node, index) => {
-    node.classList.toggle("enabled", enabled[index]);
-    node.classList.toggle("done", enabled[index] && index < activeIndex);
-    node.classList.toggle("active", enabled[index] && index === activeIndex);
-    node.setAttribute("aria-pressed", String(enabled[index]));
+    const stageIndex = flowStageIndices[index];
+    const isEnabled = enabled[stageIndex];
+    node.disabled = byId(node.dataset.stage).disabled;
+    node.classList.toggle("enabled", isEnabled);
+    node.classList.toggle("done", isEnabled && index < activeIndex);
+    node.classList.toggle("active", isEnabled && index === activeIndex);
+    node.setAttribute("aria-pressed", String(isEnabled));
   });
   byId("faceConfig").hidden = !enabled[1];
+  byId("identityTrackingConfig").hidden = !enabled[3];
+  byId("trackingRelinkMaxGapFrames").disabled = !enabled[3] || !byId("trackingRelinkEnabled").checked;
+  byId("keyframePreviewConfig").hidden = !enabled[4];
   document.querySelectorAll(".flow-link").forEach((link, index) => {
     link.classList.toggle("lit", enabled[index] && enabled[index + 1]);
   });
@@ -459,7 +520,7 @@ function showMediaUnavailable(media, message) {
 }
 
 function createJobComparison(result, jobId) {
-  if (!result.source_video_url) return null;
+  if (!result.video_url || !result.source_video_url) return null;
 
   const syncGroup = `comparison-${jobId || "job"}`;
   const clip = result.clip || {};
@@ -668,6 +729,7 @@ function jobStageName(stage, status = "") {
     "视频描述": "正在生成描述",
     "SR 与 CodeFormer": "超分与人脸增强中",
     "增强与描述": "增强并生成描述中",
+    "关键帧预览": "正在筛选并复原关键帧",
   };
   return names[stage] || (stage ? String(stage) : STATUS_LABELS[status] || "准备任务");
 }
@@ -692,7 +754,13 @@ function updateJobTags(card, result) {
   container.replaceChildren();
   const stages = result?.stages;
   if (!stages) return;
-  const labels = { super_resolution: "超分增强", face_enhancement: "人脸复原", caption: "视频描述" };
+  const labels = {
+    super_resolution: "超分增强",
+    face_enhancement: "人脸复原",
+    caption: "视频描述",
+    identity_tracking: "匿名轨迹",
+    keyframe_preview: "关键帧预览",
+  };
   for (const [key, label] of Object.entries(labels)) {
     if (!stages[key]) continue;
     const tag = document.createElement("span");
@@ -718,10 +786,20 @@ function updateJobCard(job, card = byId(`job-${job.job_id}`)) {
   const percent = Math.min(100, Math.max(0, Number(job.progress?.percent) || 0));
   const active = ACTIVE_STATUSES.has(status);
   const progress = card.querySelector(".job-progress");
+  const indeterminate = active && job.progress?.indeterminate === true;
   progress.hidden = !active;
-  progress.setAttribute("aria-valuenow", String(percent));
-  progress.querySelector("i").style.width = `${percent}%`;
-  card.querySelector(".job-stage").textContent = `${jobStageName(job.progress?.stage, status)} · ${percent}%`;
+  progress.classList.toggle("is-indeterminate", indeterminate);
+  progress.setAttribute("aria-valuetext", indeterminate ? "正在处理，百分比估算中" : `${percent}%`);
+  if (indeterminate) {
+    progress.removeAttribute("aria-valuenow");
+    progress.querySelector("i").style.width = "38%";
+  } else {
+    progress.setAttribute("aria-valuenow", String(percent));
+    progress.querySelector("i").style.width = `${percent}%`;
+  }
+  card.querySelector(".job-stage").textContent = indeterminate
+    ? `${jobStageName(job.progress?.stage, status)} · 正在处理`
+    : `${jobStageName(job.progress?.stage, status)} · ${percent}%`;
 
   const cancelButton = card.querySelector(".job-cancel");
   cancelButton.hidden = !active;
@@ -1000,6 +1078,92 @@ function createResultActions(job, result) {
   return actions.childElementCount ? actions : null;
 }
 
+function createIdentityResult(result) {
+  const identity = result.identity_tracking;
+  if (!identity?.available) return null;
+  const section = document.createElement("section");
+  section.className = "identity-result";
+  section.setAttribute("aria-label", "匿名人脸轨迹结果");
+  const title = document.createElement("strong");
+  title.textContent = "匿名人脸轨迹结果";
+  const stats = document.createElement("p");
+  const number = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
+  stats.textContent = `处理 ${number(identity.frames_processed)} 帧 · ${number(identity.tracks_observed)} 条轨迹 · ${number(identity.detections_total)} 次人脸检测 · ${number(identity.reconnections)} 次重连`;
+  const note = document.createElement("small");
+  note.textContent = "编号只表示当前视频内的轨迹关联，不代表姓名或真实身份判断；关联参数未用项目标注集校准。";
+  const downloads = document.createElement("div");
+  downloads.className = "identity-result-actions";
+  for (const [url, label, suffix] of [
+    [identity.tracks_url, "下载逐帧轨迹 JSONL", "tracks"],
+    [identity.summary_url, "下载轨迹汇总 JSONL", "summary"],
+  ]) {
+    if (!url) continue;
+    const link = document.createElement("a");
+    link.className = "btn btn-ghost btn-small";
+    link.href = url;
+    link.download = `${safeBaseName(result.job_id)}_identity_${suffix}.jsonl`;
+    link.textContent = label;
+    downloads.append(link);
+  }
+  section.append(title, stats, note, downloads);
+  return section;
+}
+
+function createKeyframeResult(result) {
+  const preview = result.keyframe_preview;
+  if (!preview?.available) return null;
+  const section = document.createElement("section");
+  section.className = "keyframe-result";
+  section.setAttribute("aria-label", "关键帧预览结果");
+  const title = document.createElement("strong");
+  title.textContent = "关键帧预览";
+  const stats = document.createElement("p");
+  stats.textContent = `从 ${Number(preview.tracks_observed) || 0} 条匿名轨迹中选出 ${Number(preview.selected_count) || 0} 张代表帧`;
+  const note = document.createElement("small");
+  note.textContent = preview.note || "角度提示为关键点估算；这些静帧用于快速对比复原效果。";
+  section.append(title, stats, note);
+  if (!preview.keyframes?.length) {
+    const empty = document.createElement("p");
+    empty.className = "keyframe-empty";
+    empty.textContent = "所选区间没有检测到可用人脸。";
+    section.append(empty);
+    return section;
+  }
+  const grid = document.createElement("div");
+  grid.className = "keyframe-grid";
+  for (const item of preview.keyframes) {
+    const card = document.createElement("article");
+    card.className = "keyframe-card";
+    const heading = document.createElement("header");
+    const identity = document.createElement("strong");
+    identity.textContent = `人物 ${item.track_id}`;
+    const reason = document.createElement("span");
+    reason.textContent = item.selected_for || "代表帧";
+    heading.append(identity, reason);
+    const metadata = document.createElement("p");
+    const time = Number(item.timestamp_sec);
+    metadata.textContent = `${Number.isFinite(time) ? formatTime(time) : "时间未知"} · ${item.pose_hint || "角度未知"} · 清晰度参考 ${Number(item.sharpness_reference || 0).toFixed(1)}`;
+    const images = document.createElement("div");
+    images.className = "keyframe-images";
+    for (const [url, label] of [[item.original_url, "原图"], [item.enhanced_url, "增强后"]]) {
+      if (!url) continue;
+      const figure = document.createElement("figure");
+      const image = document.createElement("img");
+      image.src = url;
+      image.alt = `人物 ${item.track_id} ${label}`;
+      image.loading = "lazy";
+      const caption = document.createElement("figcaption");
+      caption.textContent = label;
+      figure.append(image, caption);
+      images.append(figure);
+    }
+    card.append(heading, metadata, images);
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
+}
+
 function refreshJobResult(jobId) {
   const card = byId(`job-${jobId}`);
   const job = state.jobs.get(jobId);
@@ -1044,6 +1208,10 @@ function refreshJobResult(jobId) {
   const comparison = createJobComparison(result, jobId);
   if (comparison) content.append(comparison);
   if (result.caption) content.append(createCaptionBlock(result.caption));
+  const identityBlock = createIdentityResult(result);
+  if (identityBlock) content.append(identityBlock);
+  const keyframeBlock = createKeyframeResult(result);
+  if (keyframeBlock) content.append(keyframeBlock);
   const actions = createResultActions(job, result);
   if (actions) content.append(actions);
   if (!content.childNodes.length) {
@@ -1491,6 +1659,15 @@ byId("faceFidelity").addEventListener("input", () => {
   updateSummary();
   saveSettings();
 });
+byId("trackingSampleEveryFrames").addEventListener("change", () => {
+  updateTrackingSampleHelp();
+  saveSettings();
+});
+byId("trackingRelinkEnabled").addEventListener("change", () => {
+  byId("trackingRelinkMaxGapFrames").disabled = !byId("trackingRelinkEnabled").checked;
+  saveSettings();
+});
+byId("trackingRelinkMaxGapFrames").addEventListener("input", saveSettings);
 byId("languageSelect").addEventListener("change", () => {
   updateSummary();
   saveSettings();
@@ -1500,7 +1677,7 @@ byId("faceRestorer").addEventListener("change", saveSettings);
 byId("presetSelect").addEventListener("change", (event) => applyPreset(event.target.value));
 byId("resetStages").addEventListener("click", () => {
   resetToDefaults();
-  showToast("已恢复默认配置（视频描述基线）", "success");
+  showToast("已恢复默认配置（关键帧演示）", "success");
 });
 byId("runButton").addEventListener("click", submitJob);
 byId("connectionStatus").addEventListener("click", () => void checkApi());
@@ -1521,6 +1698,16 @@ for (const node of document.querySelectorAll(".flow-node[data-stage]")) {
 }
 for (const [controlId] of STAGE_CONTROLS) {
   byId(controlId).addEventListener("change", () => {
+    if (controlId === "stageKeyframePreview" && !byId(controlId).checked) {
+      const anotherStageIsEnabled = STAGE_CONTROLS.some(([otherId]) => (
+        otherId !== controlId && byId(otherId).checked && !byId(otherId).disabled
+      ));
+      if (!anotherStageIsEnabled) {
+        applyPreset("enhance");
+        showToast("已关闭关键帧预览，切换为整段画质增强。", "info");
+        return;
+      }
+    }
     byId("presetSelect").value = "custom";
     syncFlowNodes();
     saveSettings();

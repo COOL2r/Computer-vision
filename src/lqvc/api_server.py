@@ -233,6 +233,9 @@ class JobManager:
                 source_path = source_candidates[0]
                 config = saved_state.get("config")
                 config = config if isinstance(config, dict) else None
+                if config is not None:
+                    config.setdefault("stages", {}).setdefault("identity_tracking", False)
+                    config.setdefault("stages", {}).setdefault("keyframe_preview", False)
                 saved_clip = config.get("clip") or {} if config else {}
                 saved_source = config.get("source") or {} if config else {}
                 fps = float(input_info.get("fps") or saved_clip.get("fps")
@@ -257,6 +260,7 @@ class JobManager:
                             "super_resolution": bool((enhance.get("sr") or {}).get("enabled")),
                             "face_enhancement": bool((enhance.get("face") or {}).get("enabled")),
                             "caption": bool((saved_config.get("caption") or {}).get("enabled")),
+                            "keyframe_preview": False,
                         },
                         "clip": {
                             "start_seconds": start_frame / fps,
@@ -287,7 +291,11 @@ class JobManager:
                 if status == "partial":
                     status = "failed"
                 if status not in TERMINAL_STATES:
-                    status = "succeeded" if output_path.is_file() or caption_path.is_file() else "failed"
+                    status = "succeeded" if (
+                        output_path.is_file() or caption_path.is_file()
+                        or (work_dir / "identity_run.json").is_file()
+                        or (work_dir / "keyframe_preview.json").is_file()
+                    ) else "failed"
                     if status == "failed" and not error:
                         error = "任务记录不完整，未找到可恢复的处理结果。"
 
@@ -299,12 +307,15 @@ class JobManager:
                 except (TypeError, ValueError):
                     progress_percent = 0
                 if status == "succeeded":
-                    progress = {"stage": "completed", "percent": 100}
+                    progress = {"stage": "completed", "percent": 100, "indeterminate": False}
                 elif status in {"failed", "cancelled"}:
                     progress = {
                         "stage": status if progress.get("stage") in {"queued", "running"} else str(progress.get("stage", status)),
                         "percent": min(99, max(0, progress_percent)),
+                        "indeterminate": False,
                     }
+                else:
+                    progress["indeterminate"] = bool(progress.get("indeterminate", False))
 
                 job = {
                     "job_id": work_dir.name,
@@ -319,6 +330,11 @@ class JobManager:
                     "config_path": config_path,
                     "output_path": output_path,
                     "caption_path": caption_path,
+                    "identity_tracks_path": work_dir / "identity_tracks.jsonl",
+                    "identity_summary_path": work_dir / "identity_summary.jsonl",
+                    "identity_run_path": work_dir / "identity_run.json",
+                    "keyframe_preview_path": work_dir / "keyframe_preview.json",
+                    "keyframe_preview_dir": work_dir / "keyframes",
                     "manifest_path": manifest_path,
                     "progress": progress,
                     "error": error,
@@ -327,7 +343,9 @@ class JobManager:
                     "cancel_event": threading.Event(),
                     "future": None,
                 }
-                if status == "succeeded" or output_path.is_file() or caption_path.is_file():
+                if (status == "succeeded" or output_path.is_file() or caption_path.is_file()
+                        or (work_dir / "identity_run.json").is_file()
+                        or (work_dir / "keyframe_preview.json").is_file()):
                     job["result"] = self._build_result(job)
                 if not state_path.is_file() or saved_state.get("status") in {"queued", "running"}:
                     self._persist_job(job)
@@ -360,6 +378,10 @@ class JobManager:
         config = self.base_config
         sr_path = ROOT / config["enhance"]["sr"].get("model_path", "")
         face_path = ROOT / config["enhance"]["face"].get("model_path", "")
+        identity_detector = ROOT / "weights" / "identity" / "face_detection_yunet_2023mar.onnx"
+        identity_recognizer = ROOT / "weights" / "identity" / "face_recognition_sface_2021dec.onnx"
+        identity_ready = identity_detector.is_file() and identity_recognizer.is_file()
+        keyframe_preview_ready = identity_ready and sr_path.is_file() and face_path.is_file()
         caption_ready = all(find_spec(name) is not None for name in ("transformers", "qwen_vl_utils"))
         return {
             "api_version": "1.0",
@@ -379,6 +401,14 @@ class JobManager:
                     "available": caption_ready,
                     "methods": ["qwen2vl"] if caption_ready else [],
                 },
+                "identity_tracking": {
+                    "available": identity_ready,
+                    "methods": ["yunet_sface_anonymous"] if identity_ready else [],
+                },
+                "keyframe_preview": {
+                    "available": keyframe_preview_ready,
+                    "methods": ["track_ranked_face_restoration"] if keyframe_preview_ready else [],
+                },
             },
             "limits": {
                 "max_upload_bytes": self.max_upload_bytes,
@@ -396,6 +426,8 @@ class JobManager:
             "super_resolution": stages.get("super_resolution", False),
             "face_enhancement": stages.get("face_enhancement", False),
             "caption": stages.get("caption", False),
+            "identity_tracking": stages.get("identity_tracking", False),
+            "keyframe_preview": stages.get("keyframe_preview", False),
         }
         if any(not isinstance(value, bool) for value in stage_values.values()):
             raise ApiError(422, "invalid_config", "Stage selections must be booleans.")
@@ -475,8 +507,9 @@ class JobManager:
 
         caption = config.get("caption", {})
         face = config.get("face", {})
-        if not isinstance(caption, dict) or not isinstance(face, dict):
-            raise ApiError(422, "invalid_config", "Caption and face settings must be objects.")
+        tracking = config.get("tracking", {})
+        if not isinstance(caption, dict) or not isinstance(face, dict) or not isinstance(tracking, dict):
+            raise ApiError(422, "invalid_config", "Caption, face, and tracking settings must be objects.")
         max_frames = caption.get("max_frames", self.base_config["caption"].get("max_frames", 16))
         max_tokens = caption.get("max_new_tokens", self.base_config["caption"].get("max_new_tokens", 128))
         if not isinstance(max_frames, int) or isinstance(max_frames, bool) or not 1 <= max_frames <= 128:
@@ -493,6 +526,46 @@ class JobManager:
         language = caption.get("language", "zh")
         if language not in {"zh", "en"}:
             raise ApiError(422, "invalid_config", "caption.language must be 'zh' or 'en'.")
+
+        detection_score = _finite_number(
+            tracking.get("detection_score_threshold", 0.8), "tracking.detection_score_threshold"
+        )
+        embedding_threshold = _finite_number(
+            tracking.get("embedding_threshold", 0.45), "tracking.embedding_threshold"
+        )
+        iou_threshold = _finite_number(tracking.get("iou_threshold", 0.2), "tracking.iou_threshold")
+        max_gap_frames = tracking.get("max_gap_frames", 48)
+        sample_every_frames = tracking.get("sample_every_frames", 5)
+        relink_enabled = tracking.get("relink_enabled", False)
+        relink_max_gap_frames = tracking.get("relink_max_gap_frames", 300)
+        if not isinstance(relink_enabled, bool):
+            raise ApiError(422, "invalid_config", "tracking.relink_enabled must be a boolean.")
+        relink_embedding_threshold = (
+            _finite_number(tracking.get("relink_embedding_threshold", 0.9),
+                           "tracking.relink_embedding_threshold")
+            if relink_enabled else None
+        )
+        relink_margin = _finite_number(tracking.get("relink_margin", 0.05), "tracking.relink_margin")
+        if not 0 <= detection_score <= 1:
+            raise ApiError(422, "invalid_config", "tracking.detection_score_threshold must be between 0 and 1.")
+        if not -1 <= embedding_threshold <= 1:
+            raise ApiError(422, "invalid_config", "tracking.embedding_threshold must be between -1 and 1.")
+        if not 0 <= iou_threshold <= 1:
+            raise ApiError(422, "invalid_config", "tracking.iou_threshold must be between 0 and 1.")
+        if not isinstance(max_gap_frames, int) or isinstance(max_gap_frames, bool) or not 0 <= max_gap_frames <= 10000:
+            raise ApiError(422, "invalid_config", "tracking.max_gap_frames must be an integer from 0 through 10000.")
+        if (not isinstance(sample_every_frames, int) or isinstance(sample_every_frames, bool)
+                or not 1 <= sample_every_frames <= 240):
+            raise ApiError(422, "invalid_config", "tracking.sample_every_frames must be an integer from 1 through 240.")
+        if (not isinstance(relink_max_gap_frames, int) or isinstance(relink_max_gap_frames, bool)
+                or not 0 <= relink_max_gap_frames <= 10000):
+            raise ApiError(422, "invalid_config", "tracking.relink_max_gap_frames must be an integer from 0 through 10000.")
+        if relink_embedding_threshold is not None and not -1 <= relink_embedding_threshold <= 1:
+            raise ApiError(422, "invalid_config", "tracking.relink_embedding_threshold must be between -1 and 1.")
+        if not 0 <= relink_margin <= 2:
+            raise ApiError(422, "invalid_config", "tracking.relink_margin must be between 0 and 2.")
+        if relink_enabled and relink_max_gap_frames <= max_gap_frames:
+            raise ApiError(422, "invalid_config", "tracking.relink_max_gap_frames must exceed tracking.max_gap_frames.")
 
         normalized = dict(config)
         normalized["stages"] = stage_values
@@ -515,6 +588,18 @@ class JobManager:
                                  "max_new_tokens": max_tokens, "language": language}
         normalized["face"] = {**face, "confidence_threshold": face_threshold,
                               "fidelity": face_fidelity, "detector": detector}
+        normalized["tracking"] = {
+            **tracking,
+            "detection_score_threshold": detection_score,
+            "embedding_threshold": embedding_threshold,
+            "iou_threshold": iou_threshold,
+            "max_gap_frames": max_gap_frames,
+            "sample_every_frames": sample_every_frames,
+            "relink_enabled": relink_enabled,
+            "relink_embedding_threshold": relink_embedding_threshold,
+            "relink_max_gap_frames": relink_max_gap_frames if relink_enabled else 0,
+            "relink_margin": relink_margin,
+        }
         return normalized
 
     def create_job(self, temp_path: Path, upload_name: str, config: dict) -> dict:
@@ -555,8 +640,13 @@ class JobManager:
             "config_path": config_path,
             "output_path": work_dir / "enhanced.mp4",
             "caption_path": work_dir / "caption.json",
+            "identity_tracks_path": work_dir / "identity_tracks.jsonl",
+            "identity_summary_path": work_dir / "identity_summary.jsonl",
+            "identity_run_path": work_dir / "identity_run.json",
+            "keyframe_preview_path": work_dir / "keyframe_preview.json",
+            "keyframe_preview_dir": work_dir / "keyframes",
             "manifest_path": work_dir / "manifest.json",
-            "progress": {"stage": "queued", "percent": 0},
+            "progress": {"stage": "queued", "percent": 0, "indeterminate": False},
             "error": None,
             "result": None,
             "process": None,
@@ -600,6 +690,7 @@ class JobManager:
             start = "0"
             end = str(max(0, int(job.get("processing_frame_count", 1)) - 1))
         input_path = str(job.get("processing_input_path", job["input_path"]))
+        progress_interval = str(max(1, math.ceil((int(end) - int(start) + 1) / 50)))
 
         if stages["super_resolution"] and stages["face_enhancement"]:
             command = [
@@ -607,39 +698,90 @@ class JobManager:
                 "--input", input_path, "--output", output_path,
                 "--manifest", str(job["manifest_path"]), "--config", config_path,
                 "--device", device, "--start-frame", start, "--end-frame", end,
+                "--progress-interval", progress_interval,
                 "--all-frames",
             ]
             if stages["caption"]:
                 command += ["--caption", "--caption-max-frames", str(caption_config["max_frames"]),
                             "--caption-max-new-tokens", str(caption_config["max_new_tokens"])]
             label = "增强与描述" if stages["caption"] else "SR 与 CodeFormer"
-            return [(label, command)]
+            steps = [(label, command)]
+        else:
+            steps = []
+            if stages["super_resolution"]:
+                steps.append(("超分辨率增强", [
+                    python, str(script / "enhance_sr_video_stream.py"),
+                    "--input", input_path, "--output", output_path,
+                    "--config", config_path, "--device", device,
+                    "--start-frame", start, "--end-frame", end, "--all-frames",
+                    "--progress-interval", progress_interval,
+                ]))
+            elif stages["face_enhancement"]:
+                steps.append(("人脸复原", [
+                    python, str(script / "enhance_face_video_stream.py"),
+                    "--input", input_path, "--output", output_path,
+                    "--config", config_path, "--device", device,
+                    "--start-frame", start, "--end-frame", end,
+                    "--progress-interval", progress_interval,
+                ]))
 
-        steps = []
-        if stages["super_resolution"]:
-            steps.append(("超分辨率增强", [
-                python, str(script / "enhance_sr_video_stream.py"),
-                "--input", input_path, "--output", output_path,
-                "--config", config_path, "--device", device,
-                "--start-frame", start, "--end-frame", end, "--all-frames",
-            ]))
-        elif stages["face_enhancement"]:
-            steps.append(("人脸复原", [
-                python, str(script / "enhance_face_video_stream.py"),
-                "--input", input_path, "--output", output_path,
-                "--config", config_path, "--device", device,
-                "--start-frame", start, "--end-frame", end,
-            ]))
+            if stages["caption"]:
+                steps.append(("视频描述", [
+                    python, str(script / "caption_video.py"),
+                    "--input", output_path if (stages["super_resolution"] or stages["face_enhancement"]) else input_path,
+                    "--output", str(job["caption_path"]), "--config", config_path,
+                    "--device", device, "--max-frames", str(caption_config["max_frames"]),
+                    "--max-new-tokens", str(caption_config["max_new_tokens"]),
+                    *([] if (stages["super_resolution"] or stages["face_enhancement"])
+                      else ["--start-frame", start, "--end-frame", end]),
+                ]))
 
-        if stages["caption"]:
-            steps.append(("视频描述", [
-                python, str(script / "caption_video.py"),
-                "--input", output_path if (stages["super_resolution"] or stages["face_enhancement"]) else input_path,
-                "--output", str(job["caption_path"]), "--config", config_path,
-                "--device", device, "--max-frames", str(caption_config["max_frames"]),
-                "--max-new-tokens", str(caption_config["max_new_tokens"]),
-                *([] if (stages["super_resolution"] or stages["face_enhancement"])
-                  else ["--start-frame", start, "--end-frame", end]),
+        if stages.get("identity_tracking"):
+            tracking = config["tracking"]
+            identity_start = "0" if clip.get("vfr_normalize") else str(clip["start_frame"])
+            identity_end = end
+            steps.append(("匿名人脸轨迹", [
+                python, str(script / "track_video_faces.py"),
+                "--input", input_path,
+                "--media-id", job["job_id"],
+                "--output-jsonl", str(job["identity_tracks_path"]),
+                "--track-summary-jsonl", str(job["identity_summary_path"]),
+                "--run-json", str(job["identity_run_path"]),
+                "--start-frame", identity_start,
+                "--end-frame", identity_end,
+                "--detection-score-threshold", str(tracking["detection_score_threshold"]),
+                "--embedding-threshold", str(tracking["embedding_threshold"]),
+                "--iou-threshold", str(tracking["iou_threshold"]),
+                "--max-gap-frames", str(tracking["max_gap_frames"]),
+                "--sample-every-frames", str(tracking["sample_every_frames"]),
+                *(
+                    ["--relink-embedding-threshold", str(tracking["relink_embedding_threshold"]),
+                     "--relink-max-gap-frames", str(tracking["relink_max_gap_frames"]),
+                     "--relink-margin", str(tracking["relink_margin"])]
+                    if tracking.get("relink_embedding_threshold") is not None else []
+                ),
+            ]))
+        if stages.get("keyframe_preview"):
+            tracking = config["tracking"]
+            preview_interval = (
+                1 if clip.get("single_frame")
+                else max(1, round(float(clip["fps"])))
+            )
+            steps.append(("关键帧预览", [
+                python, str(script / "preview_video_keyframes.py"),
+                "--input", input_path,
+                "--output-dir", str(job["keyframe_preview_dir"]),
+                "--manifest", str(job["keyframe_preview_path"]),
+                "--config", config_path,
+                "--device", device,
+                "--start-frame", start,
+                "--end-frame", end,
+                "--sample-every-frames", str(preview_interval),
+                "--max-keyframes", "8",
+                "--detection-score-threshold", str(tracking["detection_score_threshold"]),
+                "--embedding-threshold", str(tracking["embedding_threshold"]),
+                "--iou-threshold", str(tracking["iou_threshold"]),
+                "--max-gap-frames", str(max(tracking["max_gap_frames"], preview_interval * 3)),
             ]))
         return steps
 
@@ -679,17 +821,35 @@ class JobManager:
         job["processing_frame_count"] = frame_count
         return output_path
 
-    def _set_progress(self, job: dict, stage: str, percent: int) -> None:
+    def _set_progress(self, job: dict, stage: str, percent: int,
+                      indeterminate: bool = False) -> None:
         with self.lock:
-            job["progress"] = {"stage": stage, "percent": min(99, max(0, percent))}
+            job["progress"] = {
+                "stage": stage,
+                "percent": min(99, max(0, percent)),
+                "indeterminate": bool(indeterminate),
+            }
             job["updated_at"] = utc_now()
             self._persist_job(job)
+
+    @staticmethod
+    def _parse_progress_line(line: str) -> tuple[str, int, int] | tuple[str, str] | None:
+        frame_match = re.search(r"\bprocessed\s+(\d+)\s*/\s*(\d+)", line, re.IGNORECASE)
+        if frame_match:
+            return "frames", int(frame_match.group(1)), int(frame_match.group(2))
+        step_match = re.search(r"\bprogress\s+(\d+)\s*/\s*(\d+)", line, re.IGNORECASE)
+        if step_match:
+            return "steps", int(step_match.group(1)), int(step_match.group(2))
+        phase_match = re.search(r"\[phase\]\s+([a-z0-9_]+)", line, re.IGNORECASE)
+        if phase_match:
+            return "phase", phase_match.group(1).lower()
+        return None
 
     def _run_command(self, job: dict, stage: str, command: list[str],
                      start_percent: int, end_percent: int) -> None:
         if job["cancel_event"].is_set():
             raise JobCancelled()
-        self._set_progress(job, stage, start_percent)
+        self._set_progress(job, stage, start_percent, indeterminate=True)
         log_path = job["work_dir"] / "worker.log"
         log_offset = log_path.stat().st_size if log_path.is_file() else 0
         with log_path.open("ab") as log:
@@ -702,7 +862,7 @@ class JobManager:
             )
             with self.lock:
                 job["process"] = process
-            while process.poll() is None:
+            while True:
                 try:
                     with log_path.open("rb") as progress_log:
                         progress_log.seek(log_offset)
@@ -711,10 +871,25 @@ class JobManager:
                 except OSError:
                     new_output = b""
                 for line in new_output.decode("utf-8", errors="replace").splitlines():
-                    match = re.search(r"\bprocessed\s+(\d+)\s*/\s*(\d+)", line, re.IGNORECASE)
-                    if not match:
+                    parsed = self._parse_progress_line(line)
+                    if parsed is None:
                         continue
-                    completed_frames, total_frames = (int(match.group(1)), int(match.group(2)))
+                    if parsed[0] == "phase":
+                        phase_labels = {
+                            "caption_model_load": "加载描述模型",
+                            "caption_generation": "生成视频描述",
+                        }
+                        phase = parsed[1]
+                        with self.lock:
+                            current_percent = job["progress"]["percent"]
+                        self._set_progress(
+                            job,
+                            f"{stage} · {phase_labels.get(phase, phase)}",
+                            current_percent,
+                            indeterminate=True,
+                        )
+                        continue
+                    progress_type, completed_frames, total_frames = parsed
                     if total_frames <= 0:
                         continue
                     ratio = min(1.0, max(0.0, completed_frames / total_frames))
@@ -722,9 +897,14 @@ class JobManager:
                     progress_percent = min(max(start_percent, end_percent - 1), progress_percent)
                     self._set_progress(
                         job,
-                        f"{stage} · {completed_frames}/{total_frames} 帧",
+                        (f"{stage} · {completed_frames}/{total_frames} 帧"
+                         if progress_type == "frames"
+                         else f"{stage} · 阶段 {completed_frames}/{total_frames}"),
                         progress_percent,
+                        indeterminate=False,
                     )
+                if process.poll() is not None:
+                    break
                 if job["cancel_event"].wait(0.25):
                     try:
                         if os.name == "nt":
@@ -780,14 +960,18 @@ class JobManager:
             with self.lock:
                 job["result"] = result
                 job["status"] = "succeeded"
-                job["progress"] = {"stage": "completed", "percent": 100}
+                job["progress"] = {"stage": "completed", "percent": 100, "indeterminate": False}
                 job["updated_at"] = utc_now()
                 self._persist_job(job)
             self._write_fallback_manifest(job)
         except JobCancelled:
             with self.lock:
                 job["status"] = "cancelled"
-                job["progress"] = {"stage": "cancelled", "percent": job["progress"]["percent"]}
+                job["progress"] = {
+                    "stage": "cancelled",
+                    "percent": job["progress"]["percent"],
+                    "indeterminate": False,
+                }
                 job["updated_at"] = utc_now()
                 self._persist_job(job)
             self._write_fallback_manifest(job)
@@ -796,9 +980,12 @@ class JobManager:
                 job["status"] = "failed"
                 job["error"] = str(exc)[-4000:]
                 job["progress"] = {"stage": "failed", "percent": job["progress"]["percent"]}
+                job["progress"]["indeterminate"] = False
                 job["updated_at"] = utc_now()
                 try:
-                    if job["output_path"].is_file() or job["caption_path"].is_file():
+                    if (job["output_path"].is_file() or job["caption_path"].is_file()
+                            or job["identity_run_path"].is_file()
+                            or job["keyframe_preview_path"].is_file()):
                         job["result"] = self._build_result(job)
                 except Exception:
                     job["result"] = None
@@ -900,6 +1087,37 @@ class JobManager:
             caption_text = caption_payload.get("caption")
         video_exists = job["output_path"].is_file()
         source_exists = job["input_path"].is_file()
+        identity_run = None
+        if job["identity_run_path"].is_file():
+            try:
+                identity_run = json.loads(job["identity_run_path"].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                identity_run = None
+        tracks_exist = job["identity_tracks_path"].is_file()
+        summary_exist = job["identity_summary_path"].is_file()
+        relink = (identity_run or {}).get("cross_shot_relink") or {}
+        keyframe_payload = None
+        if job["keyframe_preview_path"].is_file():
+            try:
+                keyframe_payload = json.loads(job["keyframe_preview_path"].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                keyframe_payload = None
+        keyframes = []
+        for item in (keyframe_payload or {}).get("keyframes", []):
+            if not isinstance(item, dict):
+                continue
+            original_file = item.get("original_file")
+            enhanced_file = item.get("enhanced_file")
+            if (not isinstance(original_file, str) or not isinstance(enhanced_file, str)
+                    or Path(original_file).name != original_file
+                    or Path(enhanced_file).name != enhanced_file):
+                continue
+            base_url = f"/api/v1/jobs/{job['job_id']}/result/keyframes"
+            keyframes.append({
+                **item,
+                "original_url": f"{base_url}/{original_file}",
+                "enhanced_url": f"{base_url}/{enhanced_file}",
+            })
         return {
             "job_id": job["job_id"],
             "clip": job["config"]["clip"],
@@ -914,6 +1132,28 @@ class JobManager:
                 caption_payload.get("caption_frame_count", caption_payload.get("sampled_frame_count"))
                 if caption_payload else None
             ),
+            "identity_tracking": {
+                "available": tracks_exist,
+                "tracks_url": (
+                    f"/api/v1/jobs/{job['job_id']}/result/identity/tracks" if tracks_exist else None
+                ),
+                "summary_url": (
+                    f"/api/v1/jobs/{job['job_id']}/result/identity/summary" if summary_exist else None
+                ),
+                "tracks_observed": (identity_run or {}).get("tracks_observed"),
+                "frames_processed": (identity_run or {}).get("frames_processed"),
+                "detections_total": (identity_run or {}).get("detections_total"),
+                "reconnections": relink.get("reconnections", 0),
+                "mode": (identity_run or {}).get("mode"),
+            },
+            "keyframe_preview": {
+                "available": keyframe_payload is not None,
+                "tracks_observed": (keyframe_payload or {}).get("tracks_observed", 0),
+                "selected_count": len(keyframes),
+                "sample_every_frames": (keyframe_payload or {}).get("sample_every_frames"),
+                "keyframes": keyframes,
+                "note": (keyframe_payload or {}).get("note"),
+            },
         }
 
     def _public(self, job: dict) -> dict:
@@ -950,7 +1190,7 @@ class JobManager:
             job["cancel_event"].set()
             if job["status"] == "queued" and job["future"] and job["future"].cancel():
                 job["status"] = "cancelled"
-                job["progress"] = {"stage": "cancelled", "percent": 0}
+                job["progress"] = {"stage": "cancelled", "percent": 0, "indeterminate": False}
                 job["updated_at"] = utc_now()
                 self._persist_job(job)
         return self.get_job(job_id)
@@ -994,6 +1234,52 @@ class JobManager:
             if job["result"] is None or not job["output_path"].is_file():
                 raise ApiError(404, "result_not_found", "This job has no downloadable video output.")
             return job["output_path"]
+
+    def identity_artifact_path(self, job_id: str, artifact: str) -> Path:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ApiError(404, "job_not_found", "The requested job does not exist.")
+            if job["result"] is None:
+                raise ApiError(409, "result_not_ready", "The job has no completed result yet.")
+            path = {
+                "tracks": job["identity_tracks_path"],
+                "summary": job["identity_summary_path"],
+            }.get(artifact)
+            if path is None or not path.is_file():
+                raise ApiError(404, "result_not_found", "This job has no identity tracking artifact.")
+            return path
+
+    def keyframe_artifact_path(self, job_id: str, filename: str) -> Path:
+        if Path(filename).name != filename or not filename.lower().endswith(".jpg"):
+            raise ApiError(404, "result_not_found", "This keyframe image does not exist.")
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ApiError(404, "job_not_found", "The requested job does not exist.")
+            if job["result"] is None or not job["keyframe_preview_path"].is_file():
+                raise ApiError(409, "result_not_ready", "The keyframe preview is not ready.")
+            try:
+                payload = json.loads(job["keyframe_preview_path"].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ApiError(404, "result_not_found", "The keyframe preview manifest is unavailable.") from exc
+            allowed = {
+                item.get(key)
+                for item in payload.get("keyframes", [])
+                if isinstance(item, dict)
+                for key in ("original_file", "enhanced_file")
+            }
+            if filename not in allowed:
+                raise ApiError(404, "result_not_found", "This keyframe image does not exist.")
+            root = job["keyframe_preview_dir"].resolve()
+            path = (root / filename).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError as exc:
+                raise ApiError(404, "result_not_found", "This keyframe image does not exist.") from exc
+            if not path.is_file():
+                raise ApiError(404, "result_not_found", "This keyframe image does not exist.")
+            return path
 
     def source_video_path(self, job_id: str) -> Path:
         with self.lock:
@@ -1049,6 +1335,18 @@ class ProductRequestHandler(SimpleHTTPRequestHandler):
             if (len(parts) == 6 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
                     and parts[4:] == ["result", "frame"]):
                 self._send_preview_frame(self.manager.result_video_path(parts[3]))
+                return
+            if (len(parts) == 7 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
+                    and parts[4:6] == ["result", "identity"]
+                    and parts[6] in {"tracks", "summary"}):
+                self._send_artifact(
+                    self.manager.identity_artifact_path(parts[3], parts[6]),
+                    f"{parts[3]}_identity_{parts[6]}.jsonl",
+                )
+                return
+            if (len(parts) == 7 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
+                    and parts[4:6] == ["result", "keyframes"]):
+                self._send_image(self.manager.keyframe_artifact_path(parts[3], parts[6]))
                 return
             if (len(parts) == 6 and parts[:2] == ["api", "v1"] and parts[2] == "jobs"
                     and parts[4:] == ["source", "video"]):
@@ -1163,6 +1461,27 @@ class ProductRequestHandler(SimpleHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
+
+    def _send_artifact(self, path: Path, download_name: str) -> None:
+        file_size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with path.open("rb") as source:
+            shutil.copyfileobj(source, self.wfile, length=1024 * 1024)
+
+    def _send_image(self, path: Path) -> None:
+        file_size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with path.open("rb") as source:
+            shutil.copyfileobj(source, self.wfile, length=1024 * 1024)
 
     def _send_preview_frame(self, path: Path) -> None:
         import cv2

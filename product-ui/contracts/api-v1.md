@@ -11,7 +11,8 @@ The UI calls the local Python service under `/api/v1`. The service accepts local
   "stages": {
     "super_resolution": {"available": false, "methods": []},
     "face_enhancement": {"available": false, "methods": []},
-    "caption": {"available": true, "methods": ["qwen2vl"]}
+    "caption": {"available": true, "methods": ["qwen2vl"]},
+    "identity_tracking": {"available": true, "methods": ["yunet_sface_anonymous"]}
   },
   "limits": {"max_upload_bytes": null, "supported_video_types": ["mp4", "mov", "mkv", "avi"]}
 }
@@ -37,7 +38,7 @@ Return up to 50 persisted jobs, newest first. The task count in the UI is the nu
 
 The response is an object with a `jobs` array. Each item has the same public fields as `GET /jobs/{job_id}`.
 
-The UI config contains `preset`, `stages` (`super_resolution`, `face_enhancement`, `caption`), caption parameters (`max_frames`, `max_new_tokens`, `language`), face parameters (`detector`, `restorer`, `confidence_threshold`, `fidelity`), and a `clip` selection. Clip times are seconds from the start of the source video; both endpoints are included. Equal start and end times request a single frame at that position. The service maps the selected times to source frame indexes and validates/clamps them against the probed video duration. Quality classification is a future optional extension and is not part of API v1. The service validates config values independently. Face processing here means detection/alignment/restoration; identity recognition is out of scope.
+The UI config contains `preset`, `stages` (`super_resolution`, `face_enhancement`, `caption`, `identity_tracking`, `keyframe_preview`), caption parameters (`max_frames`, `max_new_tokens`, `language`), face parameters (`detector`, `restorer`, `confidence_threshold`, `fidelity`), tracking parameters (`sample_every_frames`, `relink_enabled`, `relink_max_gap_frames`), and a `clip` selection. Clip times are seconds from the start of the source video; both endpoints are included. Equal start and end times request a single frame at that position. The service maps the selected times to source frame indexes and validates/clamps them against the probed video duration. Quality classification is a future optional extension and is not part of API v1. Face restoration, identity tracking, and keyframe preview are separate optional stages. The UI defaults to keyframe preview only; if the user disables it while no other stage is selected, the UI selects full-range super-resolution and face enhancement. Identity tracking writes anonymous within-video track IDs only; it does not look up a person's name or claim calibrated recognition accuracy. Keyframe preview samples about once per second, selects up to two representative frames per anonymous track and at most 8 frames overall, then restores only the selected stills. Its estimated pose hints are heuristic and do not establish temporal consistency. Long-gap relinking is disabled by default and can be enabled as an experimental option. Tracking and keyframe preview require local YuNet and SFace ONNX weights; keyframe preview also requires the local SR and face restoration models.
 
 ```json
 {
@@ -76,6 +77,10 @@ Create a new queued job from the original local video, clip selection, and proce
 ## `GET /jobs/{job_id}/result`
 
 Return the selected source range, source frame rate, generated caption (when enabled), processing-stage flags, a same-origin `source_video_url`, and a `video_url` when an enhanced video exists. For single-frame jobs, `frame_url` points to a PNG preview decoded from the processed output, so the result does not depend on browser playback of a one-frame MP4. For video segments, the comparison players are constrained to the selected interval and mapped by relative time. Use `GET /jobs/{job_id}/result/video` to download the processed video. A failed task can still expose an enhanced video if enhancement finished before a later stage failed.
+
+When `identity_tracking` is enabled, the response also includes `identity_tracking` with `available`, track/frame/detection counts, long-gap reconnection count, and `tracks_url` / `summary_url`. The track artifact is JSONL with one record per detected face and frame; the summary artifact has one record per anonymous track. Retrieve them from `GET /jobs/{job_id}/result/identity/tracks` and `GET /jobs/{job_id}/result/identity/summary`. Thresholds are demonstration defaults and have not been calibrated against project-labeled video.
+
+When `keyframe_preview` is enabled, the response includes `keyframe_preview` with anonymous track counts, selected frame metadata, and same-origin `original_url` / `enhanced_url` for each image. Retrieve those JPEGs from `GET /jobs/{job_id}/result/keyframes/{filename}`. No face embeddings are included in the preview manifest.
 
 `GET /jobs/{job_id}/source/video` streams the uploaded source video for comparison. Both video routes support a single HTTP byte range (`Range: bytes=...`) so the browser can seek without downloading the entire video first. They return `Accept-Ranges: bytes`; invalid or unsatisfiable ranges return `416` with `Content-Range: bytes */{size}`.
 

@@ -354,6 +354,7 @@ def main() -> int:
         from lqvc.captioner import VideoCaptioner
         caption_model_started = perf_counter()
         try:
+            print("[phase] caption_model_load", flush=True)
             captioner = VideoCaptioner(
                 method=caption_cfg["method"],
                 model_name=caption_cfg.get("model_name"),
@@ -365,6 +366,7 @@ def main() -> int:
                 focus_options=caption_focus_options,
             )
             caption_model_load_seconds = perf_counter() - caption_model_started
+            print("[phase] caption_generation", flush=True)
             caption_started = perf_counter()
             caption = captioner.caption(
                 caption_frames, output_fps, timestamps=caption_timestamps

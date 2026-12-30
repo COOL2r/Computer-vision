@@ -3,19 +3,21 @@
 > 制定日期：2026-12-22
 > 参考论文：Le & Lee, "Quality Enhancement Based Video Captioning in Video Communication Systems", IEEE Access 2024
 
-> **当前范围说明：**本文保留初始方案和论文实验背景；当前实施范围以 [implementation_roadmap.md](implementation_roadmap.md) 为准。质量分类训练已移出主路线，相关代码已移除，只作为未来可选扩展。
+> **当前范围说明（2026-12-30）：**当前研究主线已调整为视频人脸身份识别及跨画质评估；本文件中的“超分 → 人脸增强 → 视频描述”路线作为已完成的工程基线保留。新目标的数据协议见 [identity_recognition_protocol.md](identity_recognition_protocol.md)，实施状态以 [implementation_roadmap.md](implementation_roadmap.md) 为准。质量分类训练仍为可选扩展。
 
-## 1. 项目目标
+## 1. 已完成基线与当前项目目标
 
-构建一个端到端系统：
+### 已完成的增强与描述基线
 
-- **输入**：低质量视频（HEVC 压缩、低分辨率、含人脸）
-- **处理**：固定全局超分 → 人脸增强 → 视频描述
-- **输出**：增强后的视频 + 自然语言描述
+仓库已有一条低质量视频增强与描述链：固定全局超分 → CodeFormer 人脸增强 → Qwen2-VL 视频描述，输出增强视频和文本描述。该链路用于保留既有工程成果，也可在身份识别实验中作为复原输入消融。
 
-与参考论文的关系：参考其质量感知增强思路，在此基础上新增**图像级人脸增强分支**（论文未涉及），并将描述网络升级为视频大模型。质量分类和质量组 SR 路由仅作为可选研究扩展，不属于当前实现。
+### 当前研究目标
 
-## 2. 系统架构
+研究视频人脸在不同画质下的身份识别：建立身份图库和视频查询集，提取人脸身份特征，关联帧内/帧间轨迹并匹配身份；随后比较原始退化帧与现有复原分支对身份识别的影响。范围、数据字段、图库规则和验收指标见 [视频人脸身份识别协议](identity_recognition_protocol.md)。
+
+没有带身份图库时只输出视频内匿名身份 ID；不能把检测框、人物 A/B 标签或人脸复原结果当成实名识别。
+
+## 2. 已有增强/描述系统架构
 
 ```
 原始视频帧
@@ -72,7 +74,7 @@ Computer-vision/
 ### 当前人脸分支实现范围
 
 - 已实现：CodeFormer 权重加载；RetinaFace ResNet50/Mobile 检测；置信度和最小脸尺寸筛选；五点对齐、逐脸复原、逆仿射羽化贴回。
-- 暂未实现：GFPGAN、跨帧跟踪/时序稳定、推理效果与速度评测。独立配置见 `configs/face_baseline.yaml`；模型权重需由部署者放入 `weights/`。
+- 暂未实现：GFPGAN、轨迹时序稳定、推理效果与速度评测和真实身份图库。YuNet + SFace 特征提取、embedding 匹配、短间隔关联与可选长间隔/跨镜头重连核心已实现；重连门槛需用验证视频校准。权重可通过 `scripts/download_identity_models.py` 获取。独立配置见 `configs/face_baseline.yaml`。
 
 ## 4. 数据、模型与依赖
 
@@ -109,7 +111,7 @@ Computer-vision/
 - HD / MD / LD = 0.5× 下采样 + HEVC QP 0 / 37 / 47
 - Random = 六种条件随机混合
 
-以下消融表来自初始研究设想；带质量分类的条件属于未来可选论文复现，不是当前项目验收项：
+以下消融表来自初始视频描述研究设想；当前身份识别评测协议以 [identity_recognition_protocol.md](identity_recognition_protocol.md) 为准。带质量分类的条件属于未来可选论文复现，不是当前项目验收项：
 
 | 配置 | 质量分类 | 全局超分 | 人脸增强 | 描述器 | 说明 |
 |---|---|---|---|---|---|
