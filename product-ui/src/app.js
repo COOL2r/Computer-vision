@@ -2,6 +2,60 @@ import { createApiClient } from "./api/client.js";
 
 const api = createApiClient();
 const byId = (id) => document.getElementById(id);
+
+const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+const ACTIVE_STATUSES = new Set(["queued", "running"]);
+const POLL_INTERVAL_MS = 1200;
+const MAX_POLL_FAILURES = 5;
+const SETTINGS_STORAGE_KEY = "lqvc.product-ui.settings.v1";
+const DEFAULT_VIDEO_TYPES = new Set(["mp4", "mov", "mkv", "avi"]);
+const MIME_VIDEO_TYPES = new Map([
+  ["video/mp4", "mp4"],
+  ["video/quicktime", "mov"],
+  ["video/x-matroska", "mkv"],
+  ["video/x-msvideo", "avi"],
+]);
+
+const STAGE_CONTROLS = [
+  ["stageSr", "super_resolution", "画质增强"],
+  ["stageFace", "face_enhancement", "人脸复原"],
+  ["stageCaption", "caption", "视频描述"],
+];
+
+const PRESETS = {
+  caption: { super_resolution: false, face_enhancement: false, caption: true },
+  enhance: { super_resolution: true, face_enhancement: true, caption: false },
+  full: { super_resolution: true, face_enhancement: true, caption: true },
+};
+
+const STATUS_LABELS = {
+  queued: "排队中",
+  running: "处理中",
+  succeeded: "已完成",
+  failed: "处理失败",
+  cancelled: "已取消",
+};
+
+const JOB_FILTERS = {
+  all: () => true,
+  active: (job) => ACTIVE_STATUSES.has(job.status),
+  succeeded: (job) => job.status === "succeeded",
+  failed: (job) => job.status === "failed" || job.status === "cancelled",
+};
+
+const CONNECTION_COPY = {
+  checking: { label: "正在检查接口", message: "正在连接本机处理服务…" },
+  connected: { label: "后端已连接", message: "后端已连接，可以提交处理任务。" },
+  offline: { label: "后端未连接", message: "任务 API 连接失败，请检查本机服务是否已启动。" },
+};
+
+const EMPTY_COPY = {
+  defaultTitle: "还没有处理记录",
+  defaultDesc: "选择一个视频，开始你的第一次分析",
+  offlineTitle: "未能读取任务记录",
+  offlineDesc: "请确认本机服务已启动，然后点击右上角的连接状态重新检测",
+};
+
 const state = {
   file: null,
   previewUrl: null,
@@ -11,25 +65,44 @@ const state = {
   clipStart: 0,
   clipEnd: 0,
   playingSelection: false,
+  stageAvailability: {},
+  jobs: new Map(),
+  jobOrder: [],
+  results: new Map(),
+  resultErrors: new Map(),
+  expandedJobs: new Set(),
+  loadingJobs: new Set(),
   trackedJobs: new Set(),
+  filter: "all",
+  search: "",
+  jobsLoaded: false,
+  checkingApi: false,
 };
-const DEFAULT_VIDEO_TYPES = new Set(["mp4", "mov", "mkv", "avi"]);
-const MIME_VIDEO_TYPES = new Map([
-  ["video/mp4", "mp4"],
-  ["video/quicktime", "mov"],
-  ["video/x-matroska", "mkv"],
-  ["video/x-msvideo", "avi"],
-]);
 
 const input = byId("videoInput");
 const dropzone = byId("dropzone");
 
-function showToast(message) {
+function iconSvg(name) {
+  return `<svg class="icon" aria-hidden="true"><use href="#${name}"></use></svg>`;
+}
+
+function showToast(message, type = "info") {
   const toast = byId("toast");
   toast.textContent = message;
+  toast.dataset.type = type;
   toast.classList.add("show");
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => toast.classList.remove("show"), 3000);
+  state.toastTimer = setTimeout(() => toast.classList.remove("show"), type === "error" ? 4500 : 3200);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function clampNumber(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, number));
 }
 
 function formatBytes(bytes) {
@@ -49,6 +122,14 @@ function formatTime(seconds, milliseconds = true) {
     : `${String(minutes).padStart(2, "0")}:${String(wholeSeconds).padStart(2, "0")}`;
   return milliseconds ? `${base}.${String(remainder).padStart(3, "0")}` : base;
 }
+
+function formatDateTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "本机会话任务";
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+/* ------------------------------------------------------------------ 区间选择 */
 
 function updatePlayhead() {
   const video = byId("clipPreview");
@@ -83,12 +164,8 @@ function updateClipSelection() {
   endRange.value = String(end);
   byId("clipStartInput").max = String(duration);
   byId("clipEndInput").max = String(duration);
-  if (document.activeElement !== byId("clipStartInput")) {
-    byId("clipStartInput").value = start.toFixed(3);
-  }
-  if (document.activeElement !== byId("clipEndInput")) {
-    byId("clipEndInput").value = end.toFixed(3);
-  }
+  if (document.activeElement !== byId("clipStartInput")) byId("clipStartInput").value = start.toFixed(3);
+  if (document.activeElement !== byId("clipEndInput")) byId("clipEndInput").value = end.toFixed(3);
 
   const startPercent = (start / duration) * 100;
   const endPercent = (end / duration) * 100;
@@ -105,12 +182,15 @@ function updateClipSelection() {
 function loadClipMetadata() {
   const video = byId("clipPreview");
   if (!Number.isFinite(video.duration) || video.duration <= 0) {
-    showToast("无法读取视频时长，请换一个本地视频文件");
+    showToast("无法读取视频时长，请换一个本地视频文件", "error");
     return;
   }
   state.clipDuration = video.duration;
   state.clipStart = 0;
   state.clipEnd = video.duration;
+  if (state.file) {
+    byId("fileMeta").textContent = `视频文件 · ${formatBytes(state.file.size)} · 时长 ${formatTime(video.duration, false)}`;
+  }
   byId("clipSelector").classList.remove("hidden");
   updateClipSelection();
   updatePlayhead();
@@ -142,7 +222,7 @@ function chooseFile(file) {
   const issue = fileIssue(file);
   if (issue) {
     input.value = "";
-    showToast(issue);
+    showToast(issue, "error");
     return;
   }
   state.playingSelection = false;
@@ -150,18 +230,18 @@ function chooseFile(file) {
   state.file = file;
   if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
   state.previewUrl = URL.createObjectURL(file);
-  const preview = byId("filePreview");
-  preview.src = state.previewUrl;
-  preview.load();
-  const clipPreview = byId("clipPreview");
-  clipPreview.src = state.previewUrl;
-  clipPreview.load();
+  for (const videoId of ["filePreview", "clipPreview"]) {
+    const video = byId(videoId);
+    video.src = state.previewUrl;
+    video.load();
+  }
   byId("clipSelector").classList.add("hidden");
   state.clipDuration = 0;
   state.clipStart = 0;
   state.clipEnd = 0;
   updateSummary();
   byId("fileName").textContent = file.name;
+  byId("fileName").title = file.name;
   byId("fileMeta").textContent = `视频文件 · ${formatBytes(file.size)}`;
   dropzone.classList.add("hidden");
   byId("fileCard").classList.remove("hidden");
@@ -171,12 +251,12 @@ function clearFile() {
   state.playingSelection = false;
   if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
   state.previewUrl = null;
-  byId("filePreview").pause();
-  byId("filePreview").removeAttribute("src");
-  byId("filePreview").load();
-  byId("clipPreview").pause();
-  byId("clipPreview").removeAttribute("src");
-  byId("clipPreview").load();
+  for (const videoId of ["filePreview", "clipPreview"]) {
+    const video = byId(videoId);
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
   byId("clipSelector").classList.add("hidden");
   state.clipDuration = 0;
   state.clipStart = 0;
@@ -187,6 +267,8 @@ function clearFile() {
   byId("fileCard").classList.add("hidden");
   dropzone.classList.remove("hidden");
 }
+
+/* -------------------------------------------------------------- 配置与预设 */
 
 function currentConfig() {
   return {
@@ -215,20 +297,128 @@ function currentConfig() {
   };
 }
 
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(currentConfig()));
+  } catch {
+    // 浏览器禁用存储时，配置仅在本次会话内生效
+  }
+}
+
+function loadSavedSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    return saved && typeof saved === "object" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function setSelectValue(select, value, fallback) {
+  const options = [...select.options].map((option) => option.value);
+  select.value = options.includes(value) ? value : fallback;
+}
+
+function restoreSavedSettings() {
+  const saved = loadSavedSettings();
+  if (!saved) return;
+  const stages = saved.stages || {};
+  let adjusted = false;
+  for (const [controlId, stageName] of STAGE_CONTROLS) {
+    const control = byId(controlId);
+    const wanted = Boolean(stages[stageName]);
+    const allowed = !control.disabled && state.stageAvailability[controlId] !== false;
+    control.checked = wanted && allowed;
+    if (wanted && !allowed) adjusted = true;
+  }
+  const caption = saved.caption || {};
+  byId("frameCount").value = String(Math.round(clampNumber(caption.max_frames, 4, 32, 16)));
+  byId("maxTokens").value = String(Math.round(clampNumber(caption.max_new_tokens, 32, 192, 96) / 16) * 16);
+  byId("languageSelect").value = caption.language === "en" ? "en" : "zh";
+  const face = saved.face || {};
+  setSelectValue(byId("faceDetector"), face.detector, "retinaface_resnet50");
+  setSelectValue(byId("faceRestorer"), face.restorer, "codeformer");
+  byId("faceConfidence").value = String(clampNumber(face.confidence_threshold, 0.3, 0.95, 0.65));
+  byId("faceFidelity").value = String(clampNumber(face.fidelity, 0.3, 1, 0.7));
+  const presetSelect = byId("presetSelect");
+  const savedPreset = typeof saved.preset === "string" && [...presetSelect.options].some((option) => option.value === saved.preset)
+    ? saved.preset
+    : "custom";
+  presetSelect.value = adjusted ? "custom" : savedPreset;
+  syncFlowNodes();
+}
+
+function applyPreset(value) {
+  byId("presetSelect").value = value;
+  const selection = PRESETS[value];
+  if (selection) {
+    const skipped = [];
+    for (const [controlId, stageName, label] of STAGE_CONTROLS) {
+      const control = byId(controlId);
+      if (selection[stageName] && state.stageAvailability[controlId] === false) {
+        control.checked = false;
+        skipped.push(label);
+      } else {
+        control.checked = Boolean(selection[stageName]);
+      }
+    }
+    if (skipped.length) {
+      byId("presetSelect").value = "custom";
+      showToast(`本机后端暂不可用，已跳过：${skipped.join("、")}`, "error");
+    }
+  }
+  syncFlowNodes();
+  saveSettings();
+}
+
+function resetToDefaults() {
+  byId("frameCount").value = "16";
+  byId("maxTokens").value = "96";
+  byId("languageSelect").value = "zh";
+  byId("faceDetector").value = "retinaface_resnet50";
+  byId("faceRestorer").value = "codeformer";
+  byId("faceConfidence").value = "0.65";
+  byId("faceFidelity").value = "0.70";
+  applyPreset("caption");
+}
+
+function applyCaptionAvailability(captionEnabled) {
+  for (const id of ["frameCount", "maxTokens", "languageSelect"]) byId(id).disabled = !captionEnabled;
+  byId("captionSettings").classList.toggle("is-disabled", !captionEnabled);
+  byId("languageLine").classList.toggle("is-disabled", !captionEnabled);
+}
+
+function syncRangeFill(rangeInput) {
+  const min = Number(rangeInput.min || 0);
+  const max = Number(rangeInput.max || 100);
+  const value = Number(rangeInput.value);
+  const percent = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  rangeInput.style.setProperty("--range-pct", `${Math.max(0, Math.min(100, percent))}%`);
+}
+
 function updateSummary() {
+  const captionEnabled = byId("stageCaption").checked;
   const frames = Number(byId("frameCount").value);
   const language = byId("languageSelect").value === "zh" ? "中文" : "English";
+  for (const id of ["frameCount", "maxTokens", "faceConfidence", "faceFidelity"]) syncRangeFill(byId(id));
   byId("frameCountValue").textContent = `${frames} 帧`;
-  byId("summaryFrames").textContent = `${frames} 帧抽样`;
-  byId("summaryClip").textContent = state.clipDuration
-    ? `${formatTime(state.clipStart, false)}–${formatTime(state.clipEnd, false)}`
-    : "整段视频";
-  byId("summaryLang").textContent = language;
   byId("tokenValue").textContent = `${byId("maxTokens").value} tokens`;
   byId("faceConfidenceValue").textContent = Number(byId("faceConfidence").value).toFixed(2);
   byId("faceFidelityValue").textContent = Number(byId("faceFidelity").value).toFixed(2);
-  const stageCount = ["stageSr", "stageFace", "stageCaption"]
-    .filter((id) => byId(id).checked && !byId(id).disabled).length;
+  byId("summaryFrames").textContent = `${frames} 帧抽样`;
+  byId("summaryLang").textContent = language;
+  byId("summaryFrames").hidden = !captionEnabled;
+  byId("summaryLang").hidden = !captionEnabled;
+  for (const separator of document.querySelectorAll(".run-summary .summary-sep")) {
+    if (separator.dataset.sep) separator.hidden = !captionEnabled;
+  }
+  byId("summaryClip").textContent = state.clipDuration
+    ? `${formatTime(state.clipStart, false)}–${formatTime(state.clipEnd, false)}`
+    : "整段视频";
+  const stageCount = STAGE_CONTROLS
+    .filter(([controlId]) => byId(controlId).checked && !byId(controlId).disabled).length;
   byId("summaryStages").textContent = `${stageCount} 个阶段`;
 }
 
@@ -236,8 +426,10 @@ function syncFlowNodes() {
   const nodes = [...document.querySelectorAll(".flow-node[data-stage]")];
   const enabled = nodes.map((node) => {
     const control = byId(node.dataset.stage);
-    node.disabled = control.disabled;
-    return control.checked;
+    const available = !control.disabled;
+    node.disabled = !available;
+    control.closest(".stage-row").classList.toggle("is-on", control.checked && available);
+    return control.checked && available;
   });
   const activeIndex = enabled.lastIndexOf(true);
   nodes.forEach((node, index) => {
@@ -246,27 +438,15 @@ function syncFlowNodes() {
     node.classList.toggle("active", enabled[index] && index === activeIndex);
     node.setAttribute("aria-pressed", String(enabled[index]));
   });
-  byId("faceConfig").hidden = !byId("stageFace").checked;
+  byId("faceConfig").hidden = !enabled[1];
   document.querySelectorAll(".flow-link").forEach((link, index) => {
     link.classList.toggle("lit", enabled[index] && enabled[index + 1]);
   });
+  applyCaptionAvailability(enabled[2]);
   updateSummary();
 }
 
-function jobStageName(stage) {
-  const names = {
-    queued: "等待处理",
-    completed: "已完成",
-    failed: "处理失败",
-    cancelled: "已取消",
-    "超分辨率增强": "正在进行超分辨率增强",
-    "人脸复原": "正在进行人脸复原",
-    "视频描述": "正在生成视频描述",
-    "SR 与 CodeFormer": "正在增强视频与人脸",
-    "增强与描述": "正在增强并生成描述",
-  };
-  return names[stage] || stage || "准备任务";
-}
+/* -------------------------------------------------------------- 结果对比视图 */
 
 function showMediaUnavailable(media, message) {
   const pane = media.closest(".job-comparison-pane");
@@ -278,9 +458,10 @@ function showMediaUnavailable(media, message) {
   pane.append(placeholder);
 }
 
-function createJobComparison(result) {
+function createJobComparison(result, jobId) {
   if (!result.source_video_url) return null;
 
+  const syncGroup = `comparison-${jobId || "job"}`;
   const clip = result.clip || {};
   const start = Math.max(0, Number(clip.start_seconds) || 0);
   const end = Math.max(start, Number(clip.end_seconds) || start);
@@ -288,6 +469,7 @@ function createJobComparison(result) {
   const frameDuration = Number.isFinite(frameRate) && frameRate > 0 ? 1 / frameRate : 0;
   const singleFrame = Boolean(clip.single_frame) || end <= start;
   const hasProcessedVideo = Boolean(result.video_url);
+
   const comparison = document.createElement("section");
   comparison.className = "job-comparison";
   comparison.setAttribute("aria-label", "原视频与处理后视频对比");
@@ -320,6 +502,7 @@ function createJobComparison(result) {
     video.preload = "metadata";
     video.playsInline = true;
     video.controls = !singleFrame;
+    video.dataset.syncGroup = syncGroup;
     video.setAttribute("aria-label", `${label}视频预览`);
     video.addEventListener("error", () => showMediaUnavailable(
       video,
@@ -328,6 +511,7 @@ function createJobComparison(result) {
     pane.append(video);
     return video;
   };
+
   const sourceVideo = createVideoPane({ label: "原视频", url: result.source_video_url, className: "source" });
   let processedVideo = null;
   if (hasProcessedVideo) {
@@ -354,6 +538,7 @@ function createJobComparison(result) {
       : "本任务未开启画质增强或人脸增强，因此没有生成处理后视频。";
     pane.append(placeholder);
   }
+
   let syncingPlayback = false;
   let correctingSourceSeek = false;
 
@@ -382,14 +567,12 @@ function createJobComparison(result) {
   }
 
   if (processedVideo && !singleFrame) {
-    const processedDuration = () => Number.isFinite(processedVideo.duration) ? processedVideo.duration : 0;
+    const processedDuration = () => (Number.isFinite(processedVideo.duration) ? processedVideo.duration : 0);
     const syncTolerance = Math.max(0.01, Math.min(0.04, frameDuration ? frameDuration * 0.75 : 0.04));
     const syncPosition = (toVideo, mappedTime) => {
       if (!Number.isFinite(mappedTime) || !Number.isFinite(toVideo.duration)) return;
       const targetTime = Math.max(0, Math.min(toVideo.duration, mappedTime));
-      if (Math.abs(toVideo.currentTime - targetTime) > syncTolerance) {
-        toVideo.currentTime = targetTime;
-      }
+      if (Math.abs(toVideo.currentTime - targetTime) > syncTolerance) toVideo.currentTime = targetTime;
     };
     const syncProcessedFromSource = () => {
       const offset = Math.min(sourceRangeEnd() - start, Math.max(0, sourceVideo.currentTime - start));
@@ -433,13 +616,9 @@ function createJobComparison(result) {
               sourceVideo.currentTime = start;
               processedVideo.currentTime = 0;
             }
-            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) {
-              sourceVideo.currentTime = sourcePosition;
-            }
+            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) sourceVideo.currentTime = sourcePosition;
             const outputPosition = Math.max(0, Math.min(processedDuration(), sourcePosition - start));
-            if (Math.abs(processedVideo.currentTime - outputPosition) > syncTolerance) {
-              processedVideo.currentTime = outputPosition;
-            }
+            if (Math.abs(processedVideo.currentTime - outputPosition) > syncTolerance) processedVideo.currentTime = outputPosition;
           } else {
             let outputPosition = Math.max(0, Math.min(processedDuration(), processedVideo.currentTime));
             if (outputPosition >= processedDuration() - Math.min(0.02, frameDuration / 2 || 0.01)) {
@@ -447,16 +626,14 @@ function createJobComparison(result) {
               processedVideo.currentTime = 0;
             }
             const sourcePosition = Math.min(sourceRangeEnd(), start + outputPosition);
-            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) {
-              sourceVideo.currentTime = sourcePosition;
-            }
+            if (Math.abs(sourceVideo.currentTime - sourcePosition) > syncTolerance) sourceVideo.currentTime = sourcePosition;
           }
           await toVideo.play();
         } else {
           toVideo.pause();
         }
       } catch {
-        // Keep the comparison visible when a browser blocks autoplay on the paired video.
+        // 浏览器阻止自动播放时，保留对比视图但不再联动播放
       } finally {
         syncingPlayback = false;
       }
@@ -478,249 +655,714 @@ function createJobComparison(result) {
   return comparison;
 }
 
-function syncJobListState() {
-  const list = byId("jobList");
-  const emptyState = document.querySelector(".empty-state");
-  const count = list.querySelectorAll(":scope > .job-card").length;
-  const countBadge = document.querySelector(".nav-count");
-  if (countBadge) countBadge.textContent = String(count);
-  list.classList.toggle("hidden", count === 0);
-  if (emptyState) emptyState.classList.toggle("hidden", count > 0);
+/* ---------------------------------------------------------------- 任务记录 */
+
+function jobStageName(stage, status = "") {
+  const names = {
+    queued: "等待处理",
+    completed: "已完成",
+    failed: "处理失败",
+    cancelled: "已取消",
+    "超分辨率增强": "超分增强中",
+    "人脸复原": "人脸复原中",
+    "视频描述": "正在生成描述",
+    "SR 与 CodeFormer": "超分与人脸增强中",
+    "增强与描述": "增强并生成描述中",
+  };
+  return names[stage] || (stage ? String(stage) : STATUS_LABELS[status] || "准备任务");
 }
 
-function renderJob(job, result = null) {
-  const list = byId("jobList");
-  let card = byId(`job-${job.job_id}`);
-  if (!card) {
-    card = document.createElement("article");
-    card.className = "job-card";
-    card.id = `job-${job.job_id}`;
-    card.innerHTML = `
-      <div class="job-card-head"><div><strong class="job-name"></strong><small class="job-time"></small></div><span class="job-status"></span></div>
-      <div class="job-progress"><i></i></div>
-      <div class="job-card-foot"><span class="job-stage"></span><div class="job-actions"><button class="job-cancel" type="button">取消</button><button class="job-retry" type="button">重新运行</button></div></div>
-      <div class="job-error" hidden></div>
-      <div class="job-result" hidden></div>`;
-    card.querySelector(".job-cancel").addEventListener("click", async () => {
-      const cancelButton = card.querySelector(".job-cancel");
-      cancelButton.disabled = true;
-      try {
-        renderJob(await api.cancelJob(job.job_id));
-      } catch (error) {
-        showToast(error.message || "取消任务失败");
-        cancelButton.disabled = false;
-      }
-    });
-    card.querySelector(".job-retry").addEventListener("click", async () => {
-      const retryButton = card.querySelector(".job-retry");
-      retryButton.disabled = true;
-      try {
-        const retry = await api.retryJob(job.job_id);
-        renderJob(retry);
-        showToast("已创建重试任务，原记录已保留");
-        void trackJob(retry.job_id);
-      } catch (error) {
-        showToast(error.message || "重新运行失败");
-        retryButton.disabled = false;
-      }
-    });
-    list.prepend(card);
+function describeClip(clip) {
+  if (!clip) return "";
+  const start = Math.max(0, Number(clip.start_seconds) || 0);
+  const end = Math.max(start, Number(clip.end_seconds) || start);
+  const fps = Number(clip.fps);
+  const fpsText = Number.isFinite(fps) && fps > 0 ? ` · ${fps.toFixed(2)} fps` : "";
+  const single = Boolean(clip.single_frame) || end <= start;
+  return single ? `单帧 ${formatTime(start)}${fpsText}` : `区间 ${formatTime(start)} — ${formatTime(end)}${fpsText}`;
+}
+
+function safeBaseName(inputName) {
+  const base = String(inputName || "video").replace(/\.[^.\\/]+$/, "").replace(/[\\/:*?"<>|]+/g, "_").trim();
+  return base || "video";
+}
+
+function updateJobTags(card, result) {
+  const container = card.querySelector(".job-tags");
+  container.replaceChildren();
+  const stages = result?.stages;
+  if (!stages) return;
+  const labels = { super_resolution: "超分增强", face_enhancement: "人脸复原", caption: "视频描述" };
+  for (const [key, label] of Object.entries(labels)) {
+    if (!stages[key]) continue;
+    const tag = document.createElement("span");
+    tag.className = "job-tag";
+    tag.textContent = label;
+    container.append(tag);
   }
-  card.querySelector(".job-name").textContent = job.input_name || "视频任务";
-  card.querySelector(".job-time").textContent = job.created_at
-    ? new Date(job.created_at).toLocaleString()
-    : "本机会话任务";
+}
+
+function updateJobCard(job, card = byId(`job-${job.job_id}`)) {
+  if (!card) return;
   const status = job.status || "queued";
-  const statusLabel = { queued: "排队中", running: "处理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
+  card.dataset.status = status;
+  const name = card.querySelector(".job-name");
+  name.textContent = job.input_name || "视频任务";
+  name.title = job.input_name || "视频任务";
+  card.querySelector(".job-time-text").textContent = job.created_at ? formatDateTime(job.created_at) : "本机会话任务";
+
   const statusElement = card.querySelector(".job-status");
-  statusElement.textContent = statusLabel[status] || status;
+  statusElement.textContent = STATUS_LABELS[status] || status;
   statusElement.dataset.state = status;
+
   const percent = Math.min(100, Math.max(0, Number(job.progress?.percent) || 0));
-  card.querySelector(".job-progress i").style.width = `${percent}%`;
-  card.querySelector(".job-stage").textContent = `${jobStageName(job.progress?.stage)} · ${percent}%`;
+  const active = ACTIVE_STATUSES.has(status);
+  const progress = card.querySelector(".job-progress");
+  progress.hidden = !active;
+  progress.setAttribute("aria-valuenow", String(percent));
+  progress.querySelector("i").style.width = `${percent}%`;
+  card.querySelector(".job-stage").textContent = `${jobStageName(job.progress?.stage, status)} · ${percent}%`;
+
   const cancelButton = card.querySelector(".job-cancel");
-  cancelButton.hidden = !["queued", "running"].includes(status);
+  cancelButton.hidden = !active;
   cancelButton.disabled = false;
+
   const retryButton = card.querySelector(".job-retry");
   retryButton.hidden = !["failed", "cancelled"].includes(status);
   retryButton.disabled = false;
-  const error = card.querySelector(".job-error");
-  error.hidden = !job.error;
-  error.textContent = job.error || "";
 
-  const resultBox = card.querySelector(".job-result");
-  if (result) {
-    resultBox.replaceChildren();
-    resultBox.hidden = false;
-    const comparison = createJobComparison(result);
-    if (comparison) resultBox.append(comparison);
-    if (result.video_url) {
-      const link = document.createElement("a");
-      link.href = result.video_url;
-      link.download = "enhanced.mp4";
-      link.textContent = "下载处理后的视频";
-      resultBox.append(link);
-    }
-    if (result.caption) {
-      const caption = document.createElement("p");
-      caption.textContent = result.caption;
-      resultBox.append(caption);
-    }
-    if (!result.video_url && !result.caption) {
-      resultBox.textContent = "任务完成。";
-    }
-  }
-  syncJobListState();
+  const errorBox = card.querySelector(".job-error");
+  errorBox.hidden = !job.error;
+  errorBox.textContent = job.error || "";
+
+  const hasResult = status === "succeeded" || Boolean(job.result_available);
+  const expanded = state.expandedJobs.has(job.job_id);
+  const toggle = card.querySelector(".job-toggle");
+  toggle.hidden = !hasResult;
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.textContent = expanded ? "收起结果" : "查看结果";
+
+  updateJobTags(card, state.results.get(job.job_id));
 }
 
-async function trackJob(jobId) {
+function buildJobCard(job) {
+  const card = document.createElement("article");
+  card.className = "job-card";
+  card.id = `job-${job.job_id}`;
+  card.innerHTML = `
+    <div class="job-card-main">
+      <div class="job-icon" aria-hidden="true">${iconSvg("i-film")}</div>
+      <div class="job-card-body">
+        <div class="job-card-head">
+          <strong class="job-name"></strong>
+          <span class="job-status"></span>
+        </div>
+        <div class="job-meta">
+          <span class="job-time">${iconSvg("i-clock")}<span class="job-time-text"></span></span>
+          <span class="job-stage"></span>
+          <span class="job-tags"></span>
+        </div>
+        <div class="job-progress" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+        <div class="job-error" hidden></div>
+        <div class="job-actions">
+          <button class="btn btn-secondary job-toggle" type="button" aria-expanded="false" hidden></button>
+          <button class="btn btn-ghost job-cancel" type="button">${iconSvg("i-x")}<span>取消任务</span></button>
+          <button class="btn btn-ghost job-retry" type="button" hidden>${iconSvg("i-reset")}<span>重新运行</span></button>
+        </div>
+      </div>
+    </div>
+    <div class="job-result" hidden></div>`;
+  const jobId = job.job_id;
+  card.querySelector(".job-toggle").addEventListener("click", () => toggleJobExpanded(jobId));
+  card.querySelector(".job-cancel").addEventListener("click", () => void cancelJob(jobId));
+  card.querySelector(".job-retry").addEventListener("click", () => void retryJob(jobId));
+  updateJobCard(job, card);
+  return card;
+}
+
+function renderJobList() {
+  const list = byId("jobList");
+  list.replaceChildren();
+  for (const jobId of state.jobOrder) {
+    const job = state.jobs.get(jobId);
+    if (job) list.append(buildJobCard(job));
+  }
+  for (const jobId of state.jobOrder) {
+    if (state.expandedJobs.has(jobId)) refreshJobResult(jobId);
+  }
+}
+
+function upsertJob(job) {
+  if (!job || !job.job_id) return;
+  const existing = state.jobs.get(job.job_id);
+  state.jobs.set(job.job_id, job);
+  if (!existing) {
+    state.jobOrder.unshift(job.job_id);
+    byId("jobList").prepend(buildJobCard(job));
+  } else {
+    updateJobCard(job);
+  }
+  updateJobToolbar();
+  applyJobFilters();
+}
+
+function ingestJobs(jobs) {
+  const sorted = jobs
+    .filter((job) => job && job.job_id)
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  state.jobs.clear();
+  state.jobOrder = [];
+  state.resultErrors.clear();
+  for (const job of sorted) {
+    state.jobs.set(job.job_id, job);
+    state.jobOrder.push(job.job_id);
+  }
+  state.jobsLoaded = true;
+  if (!sorted.length) setEmptyCopy(EMPTY_COPY.defaultTitle, EMPTY_COPY.defaultDesc);
+  renderJobList();
+  updateJobToolbar();
+  applyJobFilters();
+  for (const job of sorted) {
+    if (ACTIVE_STATUSES.has(job.status)) void trackJob(job.job_id);
+  }
+}
+
+function setEmptyCopy(title, description) {
+  byId("emptyTitle").textContent = title;
+  byId("emptyDesc").textContent = description;
+}
+
+function updateJobToolbar() {
+  const counts = { all: 0, active: 0, succeeded: 0, failed: 0 };
+  for (const job of state.jobs.values()) {
+    counts.all += 1;
+    if (ACTIVE_STATUSES.has(job.status)) counts.active += 1;
+    else if (job.status === "succeeded") counts.succeeded += 1;
+    else if (job.status === "failed" || job.status === "cancelled") counts.failed += 1;
+  }
+  for (const chip of document.querySelectorAll("[data-job-filter]")) {
+    const filter = chip.dataset.jobFilter;
+    const active = filter === state.filter;
+    chip.classList.toggle("is-active", active);
+    chip.setAttribute("aria-pressed", String(active));
+    chip.querySelector(".filter-count").textContent = String(counts[filter] ?? 0);
+  }
+  byId("navJobCount").textContent = String(counts.all);
+}
+
+function applyJobFilters() {
+  const query = state.search.trim().toLowerCase();
+  const matches = JOB_FILTERS[state.filter] || JOB_FILTERS.all;
+  let visible = 0;
+  for (const jobId of state.jobOrder) {
+    const card = byId(`job-${jobId}`);
+    const job = state.jobs.get(jobId);
+    if (!card || !job) continue;
+    const matched = matches(job) && (!query || String(job.input_name || "").toLowerCase().includes(query));
+    card.classList.toggle("hidden", !matched);
+    if (matched) visible += 1;
+  }
+  const total = state.jobOrder.length;
+  byId("jobSkeletons").classList.toggle("hidden", state.jobsLoaded);
+  byId("jobToolbar").classList.toggle("hidden", !state.jobsLoaded || total === 0);
+  byId("jobList").classList.toggle("hidden", !state.jobsLoaded || visible === 0);
+  byId("emptyState").classList.toggle("hidden", !state.jobsLoaded || total > 0);
+  byId("jobFilterEmpty").classList.toggle("hidden", !(state.jobsLoaded && total > 0 && visible === 0));
+}
+
+function toggleJobExpanded(jobId, force) {
+  const card = byId(`job-${jobId}`);
+  const job = state.jobs.get(jobId);
+  if (!card || !job) return;
+  const expand = typeof force === "boolean" ? force : !state.expandedJobs.has(jobId);
+  const resultBox = card.querySelector(".job-result");
+  if (expand) {
+    state.expandedJobs.add(jobId);
+    card.classList.add("is-expanded");
+    resultBox.hidden = false;
+    if (state.results.has(jobId) || state.resultErrors.has(jobId)) refreshJobResult(jobId);
+    else void loadJobResult(jobId);
+  } else {
+    state.expandedJobs.delete(jobId);
+    card.classList.remove("is-expanded");
+    resultBox.hidden = true;
+    resultBox.querySelectorAll("video").forEach((video) => video.pause());
+  }
+  const toggle = card.querySelector(".job-toggle");
+  toggle.setAttribute("aria-expanded", String(expand));
+  toggle.textContent = expand ? "收起结果" : "查看结果";
+}
+
+async function loadJobResult(jobId) {
+  if (state.loadingJobs.has(jobId)) return;
+  state.loadingJobs.add(jobId);
+  state.resultErrors.delete(jobId);
+  if (state.expandedJobs.has(jobId)) refreshJobResult(jobId);
+  try {
+    const result = await api.getJobResult(jobId);
+    state.results.set(jobId, result);
+  } catch (error) {
+    state.resultErrors.set(jobId, error?.message || "读取任务结果失败");
+  } finally {
+    state.loadingJobs.delete(jobId);
+  }
+  const card = byId(`job-${jobId}`);
+  if (card && state.results.has(jobId)) updateJobTags(card, state.results.get(jobId));
+  if (state.expandedJobs.has(jobId)) refreshJobResult(jobId);
+}
+
+function createCaptionBlock(caption) {
+  const section = document.createElement("section");
+  section.className = "job-caption";
+  const header = document.createElement("header");
+  header.className = "job-caption-head";
+  const label = document.createElement("span");
+  label.className = "job-caption-label";
+  label.innerHTML = `${iconSvg("i-caption")}<span>视频描述</span>`;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn btn-ghost btn-small job-caption-copy";
+  copy.innerHTML = `${iconSvg("i-copy")}<span>复制描述</span>`;
+  let resetTimer = null;
+  copy.addEventListener("click", async () => {
+    const copied = await copyText(caption);
+    if (!copied) {
+      showToast("复制失败，请手动选择文本复制", "error");
+      return;
+    }
+    copy.innerHTML = `${iconSvg("i-check")}<span>已复制</span>`;
+    showToast("视频描述已复制到剪贴板", "success");
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      copy.innerHTML = `${iconSvg("i-copy")}<span>复制描述</span>`;
+    }, 1800);
+  });
+  header.append(label, copy);
+  const text = document.createElement("p");
+  text.textContent = caption;
+  section.append(header, text);
+  return section;
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 回退到 execCommand 方式
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
+function createResultActions(job, result) {
+  const clip = result.clip || {};
+  const start = Math.max(0, Number(clip.start_seconds) || 0);
+  const end = Math.max(start, Number(clip.end_seconds) || start);
+  const singleFrame = Boolean(clip.single_frame) || end <= start;
+  if (!result.video_url && !result.clip) return null;
+  const actions = document.createElement("div");
+  actions.className = "job-result-actions";
+  if (result.video_url) {
+    const download = document.createElement("a");
+    download.className = "btn btn-primary";
+    download.href = result.video_url;
+    download.download = `${safeBaseName(job.input_name)}_enhanced.mp4`;
+    download.innerHTML = `${iconSvg("i-download")}<span>下载处理后的视频</span>`;
+    actions.append(download);
+    if (singleFrame && result.frame_url) {
+      const frame = document.createElement("a");
+      frame.className = "btn btn-ghost";
+      frame.href = result.frame_url;
+      frame.download = `${safeBaseName(job.input_name)}_frame.png`;
+      frame.innerHTML = `${iconSvg("i-download")}<span>下载单帧 PNG</span>`;
+      actions.append(frame);
+    }
+  }
+  const meta = document.createElement("span");
+  meta.className = "job-result-meta";
+  meta.textContent = describeClip(result.clip);
+  if (meta.textContent) actions.append(meta);
+  return actions.childElementCount ? actions : null;
+}
+
+function refreshJobResult(jobId) {
+  const card = byId(`job-${jobId}`);
+  const job = state.jobs.get(jobId);
+  if (!card || !job) return;
+  const resultBox = card.querySelector(".job-result");
+  resultBox.querySelectorAll("video").forEach((video) => video.pause());
+
+  const result = state.results.get(jobId);
+  const errorMessage = state.resultErrors.get(jobId);
+
+  if (!result && state.loadingJobs.has(jobId)) {
+    const loading = document.createElement("div");
+    loading.className = "result-loading";
+    loading.setAttribute("role", "status");
+    loading.innerHTML = `<span class="spinner" aria-hidden="true"></span>正在加载结果…`;
+    resultBox.replaceChildren(loading);
+    return;
+  }
+
+  if (!result && errorMessage) {
+    const box = document.createElement("div");
+    box.className = "result-error";
+    box.innerHTML = `<span class="result-error-icon" aria-hidden="true">${iconSvg("i-alert")}</span>`;
+    const text = document.createElement("span");
+    text.textContent = errorMessage;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn-ghost btn-small";
+    retry.textContent = "重试加载";
+    retry.addEventListener("click", () => void loadJobResult(jobId));
+    box.append(text, retry);
+    resultBox.replaceChildren(box);
+    return;
+  }
+
+  if (!result) {
+    resultBox.replaceChildren();
+    return;
+  }
+
+  const content = document.createDocumentFragment();
+  const comparison = createJobComparison(result, jobId);
+  if (comparison) content.append(comparison);
+  if (result.caption) content.append(createCaptionBlock(result.caption));
+  const actions = createResultActions(job, result);
+  if (actions) content.append(actions);
+  if (!content.childNodes.length) {
+    const empty = document.createElement("p");
+    empty.className = "result-empty";
+    empty.textContent = "任务已完成，但本机没有可预览或下载的结果文件。";
+    content.append(empty);
+  }
+  resultBox.replaceChildren(content);
+}
+
+async function trackJob(jobId, { autoOpen = false } = {}) {
   if (state.trackedJobs.has(jobId)) return;
   state.trackedJobs.add(jobId);
+  let failures = 0;
+  let retryToastShown = false;
   try {
     while (true) {
-      const job = await api.getJob(jobId);
-      renderJob(job);
-      if (["succeeded", "failed", "cancelled"].includes(job.status)) {
-        if (job.status === "succeeded" || job.result_available) {
-          try {
-            renderJob(job, await api.getJobResult(jobId));
-          } catch (error) {
-            showToast(error.message || "任务已完成，但读取结果失败");
-          }
+      let job;
+      try {
+        job = await api.getJob(jobId);
+        failures = 0;
+      } catch (error) {
+        failures += 1;
+        if (failures >= MAX_POLL_FAILURES) {
+          showToast(error?.message || "读取任务状态失败，已停止刷新", "error");
+          return;
+        }
+        if (!retryToastShown) {
+          retryToastShown = true;
+          showToast("读取任务状态暂时失败，正在自动重试…", "error");
+        }
+        await delay(POLL_INTERVAL_MS * failures);
+        continue;
+      }
+      upsertJob(job);
+      if (TERMINAL_STATUSES.has(job.status)) {
+        const hasResult = job.status === "succeeded" || Boolean(job.result_available);
+        if (hasResult) {
+          if (autoOpen && !state.expandedJobs.has(jobId)) toggleJobExpanded(jobId, true);
+          else if (state.expandedJobs.has(jobId)) void loadJobResult(jobId);
         }
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await delay(POLL_INTERVAL_MS);
     }
-  } catch (error) {
-    showToast(error.message || "读取任务状态失败");
   } finally {
     state.trackedJobs.delete(jobId);
   }
 }
 
+async function cancelJob(jobId) {
+  const button = byId(`job-${jobId}`)?.querySelector(".job-cancel");
+  if (button) button.disabled = true;
+  try {
+    upsertJob(await api.cancelJob(jobId));
+    showToast("已请求取消任务", "success");
+  } catch (error) {
+    showToast(error?.message || "取消任务失败", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+async function retryJob(jobId) {
+  const button = byId(`job-${jobId}`)?.querySelector(".job-retry");
+  if (button) button.disabled = true;
+  try {
+    const retry = await api.retryJob(jobId);
+    upsertJob(retry);
+    const original = state.jobs.get(jobId);
+    if (original) updateJobCard(original);
+    showToast("已创建重试任务，原记录已保留", "success");
+    void trackJob(retry.job_id, { autoOpen: true });
+  } catch (error) {
+    showToast(error?.message || "重新运行失败", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------- 连接与提交 */
+
+function setConnection(mode, { message, detail } = {}) {
+  const pill = byId("connectionStatus");
+  pill.classList.remove("connected", "checking", "offline");
+  pill.classList.add(mode);
+  const copy = CONNECTION_COPY[mode] || CONNECTION_COPY.checking;
+  byId("connectionText").textContent = copy.label;
+  pill.title = detail || copy.message;
+  const banner = byId("previewBanner");
+  if (banner) {
+    banner.classList.toggle("is-checking", mode === "checking");
+    banner.classList.toggle("is-error", mode === "offline");
+  }
+  const bannerText = byId("bannerText");
+  if (bannerText) bannerText.textContent = message || copy.message;
+  byId("retryConnection").classList.toggle("hidden", mode !== "offline");
+}
+
+function setRunState(text, mode = "ready") {
+  byId("runStateLabel").textContent = text;
+  document.querySelector(".run-card").dataset.state = mode;
+}
+
 function applyCapabilities(capabilities) {
-  const stageMap = [
-    ["stageSr", "super_resolution"],
-    ["stageFace", "face_enhancement"],
-    ["stageCaption", "caption"],
-  ];
-  for (const [controlId, stageName] of stageMap) {
+  for (const [controlId, stageName] of STAGE_CONTROLS) {
     const control = byId(controlId);
     const row = control.closest(".stage-row");
     const status = row.querySelector(".stage-status");
     const available = capabilities.stages?.[stageName]?.available === true;
+    state.stageAvailability[controlId] = available;
     control.disabled = !available;
+    row.classList.toggle("is-unavailable", !available);
     if (!available) control.checked = false;
-    status.textContent = available ? "后端已就绪" : "后端暂不可用";
+    status.classList.remove("is-pending");
+    status.classList.toggle("is-ready", available);
+    status.classList.toggle("is-off", !available);
+    status.textContent = available ? "后端已就绪" : "后端不可用";
   }
   const device = String(capabilities.device || "unknown").toLowerCase();
   const isCuda = device.startsWith("cuda");
-  byId("deviceDescription").textContent = isCuda
-    ? `本机后端目标设备：${device.toUpperCase()}`
-    : `本机后端目标设备：${device === "unknown" ? "未报告" : device.toUpperCase()}`;
-  byId("devicePill").textContent = isCuda ? "GPU · CUDA" : "CPU 配置";
-  syncFlowNodes();
-}
-
-function applyPreset(value) {
-  if (value === "caption") {
-    byId("stageSr").checked = false;
-    byId("stageFace").checked = false;
-    byId("stageCaption").checked = !byId("stageCaption").disabled;
-  }
+  byId("deviceDescription").textContent = `本机后端目标设备：${device === "unknown" ? "未报告" : device.toUpperCase()}`;
+  const devicePill = byId("devicePill");
+  devicePill.textContent = isCuda ? "GPU · CUDA" : device === "unknown" ? "未知" : "CPU 配置";
+  devicePill.classList.toggle("is-gpu", isCuda);
+  const modelDot = byId("modelDot");
+  const captionReady = capabilities.stages?.caption?.available === true;
+  modelDot.classList.toggle("is-ready", captionReady);
+  modelDot.classList.toggle("is-off", !captionReady);
+  modelDot.title = captionReady ? "描述模型已就绪" : "描述模型不可用";
   syncFlowNodes();
 }
 
 function restoreOfflineStageState() {
-  for (const id of ["stageSr", "stageFace", "stageCaption"]) {
-    const control = byId(id);
+  for (const [controlId] of STAGE_CONTROLS) {
+    const control = byId(controlId);
     control.disabled = false;
-    control.closest(".stage-row").querySelector(".stage-status").textContent = "接口待接入";
+    state.stageAvailability[controlId] = null;
+    const row = control.closest(".stage-row");
+    row.classList.remove("is-unavailable");
+    const status = row.querySelector(".stage-status");
+    status.classList.remove("is-ready", "is-off");
+    status.classList.add("is-pending");
+    status.textContent = "等待后端";
   }
   byId("deviceDescription").textContent = "等待本机后端连接";
-  byId("devicePill").textContent = "未连接";
+  const devicePill = byId("devicePill");
+  devicePill.textContent = "未连接";
+  devicePill.classList.remove("is-gpu");
+  const modelDot = byId("modelDot");
+  modelDot.classList.remove("is-ready", "is-off");
+  modelDot.title = "描述模型状态";
   syncFlowNodes();
 }
 
 async function checkApi() {
-  const status = byId("connectionStatus");
+  if (state.checkingApi) return;
+  state.checkingApi = true;
+  const pill = byId("connectionStatus");
+  pill.disabled = true;
+  setConnection("checking");
+  setRunState("正在检查后端", "checking");
   try {
-    state.capabilities = await api.getCapabilities();
-    if (!state.capabilities || state.capabilities.service_status !== "ready") {
-      throw new Error("推理后端尚未就绪");
-    }
-    applyCapabilities(state.capabilities);
-    status.classList.add("connected");
-    byId("connectionText").textContent = "后端已连接";
-    byId("bannerText").textContent = "后端已连接，可以提交处理任务。";
-    byId("runButton").querySelector("span").textContent = "创建处理任务";
+    const capabilities = await api.getCapabilities();
+    if (!capabilities || capabilities.service_status !== "ready") throw new Error("推理后端尚未就绪");
+    state.capabilities = capabilities;
+    applyCapabilities(capabilities);
+    restoreSavedSettings();
+    const device = String(capabilities.device || "").toLowerCase();
+    setConnection("connected", {
+      message: `后端已连接（${device ? device.toUpperCase() : "未知设备"}），可以提交处理任务。`,
+      detail: `API v${capabilities.api_version || "1"} · 设备 ${device || "unknown"} · 点击重新检测`,
+    });
+    setRunState("准备就绪", "ready");
     const recent = await api.listJobs();
-    for (const job of [...(recent.jobs || [])].reverse()) {
-      renderJob(job);
-      if (["queued", "running"].includes(job.status)) void trackJob(job.job_id);
-      else if (job.status === "succeeded" || job.result_available) {
-        try {
-          renderJob(job, await api.getJobResult(job.job_id));
-        } catch {
-          // Old task records remain visible even if a result file was removed.
-        }
-      }
-    }
+    ingestJobs(Array.isArray(recent?.jobs) ? recent.jobs : []);
   } catch (error) {
     state.capabilities = null;
     restoreOfflineStageState();
-    status.classList.remove("connected");
-    byId("connectionText").textContent = "后端未连接";
-    byId("bannerText").textContent = error?.message
-      ? `任务 API 连接失败：${error.message}`
-      : "任务 API 连接失败，请检查本机服务是否已启动。";
+    setConnection("offline", {
+      message: error?.message ? `任务 API 连接失败：${error.message}` : CONNECTION_COPY.offline.message,
+      detail: "点击重新检测后端连接",
+    });
+    setRunState("后端未连接", "offline");
+    state.jobsLoaded = true;
+    if (state.jobOrder.length === 0) setEmptyCopy(EMPTY_COPY.offlineTitle, EMPTY_COPY.offlineDesc);
+    applyJobFilters();
+  } finally {
+    pill.disabled = false;
+    state.checkingApi = false;
   }
 }
 
 async function submitJob() {
   if (!state.file) {
-    showToast("先选择一个视频文件");
+    showToast("先选择一个视频文件", "error");
     document.querySelector(".upload-panel").scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
   if (!state.capabilities) {
-    showToast("本机后端未连接，请先启动产品服务后再提交任务");
+    showToast("本机后端未连接，请先启动产品服务后再提交任务", "error");
     return;
   }
   const issue = fileIssue(state.file);
   if (issue) {
-    showToast(issue);
+    showToast(issue, "error");
     return;
   }
   if (!state.clipDuration) {
-    showToast("视频时长仍在读取，请稍后再提交");
+    showToast("视频时长仍在读取，请稍后再提交", "error");
     return;
   }
   const config = currentConfig();
   if (!Object.values(config.stages).some(Boolean)) {
-    showToast("至少选择一个可用处理阶段");
+    showToast("至少选择一个可用处理阶段", "error");
     return;
   }
   const button = byId("runButton");
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.querySelector("span").textContent = "正在提交…";
+  setRunState("正在提交任务…", "checking");
   try {
     const job = await api.createJob({ file: state.file, config });
-    renderJob(job);
-    showToast("任务已进入本机队列");
-    void trackJob(job.job_id);
+    upsertJob(job);
+    showToast("任务已进入本机队列", "success");
+    void trackJob(job.job_id, { autoOpen: true });
+    requestAnimationFrame(() => byId(`job-${job.job_id}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   } catch (error) {
-    showToast(error.message || "提交失败，请检查后端服务");
+    showToast(error?.message || "提交失败，请检查后端服务", "error");
   } finally {
     button.disabled = false;
+    button.removeAttribute("aria-busy");
     button.querySelector("span").textContent = "创建处理任务";
+    setRunState(state.capabilities ? "准备就绪" : "后端未连接", state.capabilities ? "ready" : "offline");
   }
 }
 
+/* ------------------------------------------------------------ 导航、帮助与其他 */
+
+function setActiveNav(target) {
+  for (const item of document.querySelectorAll(".nav-item[data-nav]")) {
+    const active = item.dataset.nav === target;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  }
+  byId("breadcrumbCurrent").textContent = target === "jobs" ? "任务记录" : "新建任务";
+}
+
+let scrollTicking = false;
+function syncNavToScroll() {
+  const jobsTop = byId("jobs").getBoundingClientRect().top;
+  setActiveNav(jobsTop <= window.innerHeight * 0.4 ? "jobs" : "new-task");
+}
+window.addEventListener("scroll", () => {
+  if (scrollTicking) return;
+  scrollTicking = true;
+  requestAnimationFrame(() => {
+    scrollTicking = false;
+    syncNavToScroll();
+  });
+}, { passive: true });
+
+document.querySelectorAll(".nav-item[data-nav]").forEach((item) => {
+  item.addEventListener("click", () => setActiveNav(item.dataset.nav));
+});
+
+const helpDialog = byId("helpDialog");
+byId("helpButton").addEventListener("click", () => {
+  if (typeof helpDialog.showModal === "function") {
+    if (!helpDialog.open) helpDialog.showModal();
+  } else {
+    helpDialog.setAttribute("open", "");
+  }
+});
+byId("helpClose").addEventListener("click", () => {
+  if (typeof helpDialog.close === "function") helpDialog.close();
+  else helpDialog.removeAttribute("open");
+});
+helpDialog.addEventListener("click", (event) => {
+  if (event.target === helpDialog && typeof helpDialog.close === "function") helpDialog.close();
+});
+
+// 跟随鼠标的暖色光斑：仅精确指针设备生效，写入页面坐标
+if (window.matchMedia?.("(pointer: fine)").matches) {
+  const mainContent = document.querySelector(".main-content");
+  let pointerFrame = null;
+  let lastPointer = null;
+  window.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "mouse") return;
+    lastPointer = event;
+    if (pointerFrame) return;
+    pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = null;
+      if (!lastPointer) return;
+      const rect = mainContent.getBoundingClientRect();
+      document.documentElement.style.setProperty("--pointer-x", `${Math.round(lastPointer.clientX - rect.left)}px`);
+      document.documentElement.style.setProperty("--pointer-y", `${Math.round(lastPointer.clientY + window.scrollY)}px`);
+    });
+  }, { passive: true });
+}
+
+// 同一时间只播放一个视频；对比视图内成对的视频共享 syncGroup，不互相打断
+document.addEventListener("play", (event) => {
+  const playing = event.target;
+  if (!(playing instanceof HTMLVideoElement)) return;
+  const group = playing.dataset.syncGroup;
+  document.querySelectorAll("video").forEach((video) => {
+    if (video === playing || video.paused) return;
+    if (group && video.dataset.syncGroup === group) return;
+    video.pause();
+  });
+}, true);
+
+/* 事件绑定 */
 byId("browseButton").addEventListener("click", () => input.click());
 dropzone.addEventListener("click", (event) => {
-  if (!event.target.closest("#browseButton")) input.click();
+  if (event.target.closest("#browseButton")) return;
+  input.click();
 });
 dropzone.addEventListener("keydown", (event) => {
   if (event.target !== dropzone) return;
@@ -730,6 +1372,26 @@ dropzone.addEventListener("keydown", (event) => {
   }
 });
 input.addEventListener("change", () => chooseFile(input.files?.[0]));
+
+let dragDepth = 0;
+dropzone.addEventListener("dragenter", (event) => {
+  event.preventDefault();
+  dragDepth += 1;
+  dropzone.classList.add("dragover");
+});
+dropzone.addEventListener("dragover", (event) => event.preventDefault());
+dropzone.addEventListener("dragleave", (event) => {
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropzone.classList.remove("dragover");
+});
+dropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropzone.classList.remove("dragover");
+  chooseFile(event.dataTransfer?.files?.[0]);
+});
+
 byId("clipPreview").addEventListener("loadedmetadata", loadClipMetadata);
 byId("clipPreview").addEventListener("timeupdate", updatePlayhead);
 byId("clipPreview").addEventListener("pause", () => {
@@ -789,7 +1451,7 @@ byId("playSelection").addEventListener("click", async () => {
   } catch {
     state.playingSelection = false;
     byId("playSelection").textContent = "▶ 播放选段";
-    showToast("浏览器未能播放此视频，请检查文件编码");
+    showToast("浏览器未能播放此视频，请检查文件编码", "error");
   }
 });
 byId("markSingleFrame").addEventListener("click", () => {
@@ -812,32 +1474,59 @@ byId("selectFullVideo").addEventListener("click", () => {
   updateClipSelection();
 });
 byId("removeFile").addEventListener("click", clearFile);
-for (const eventName of ["dragenter", "dragover"]) dropzone.addEventListener(eventName, (event) => { event.preventDefault(); dropzone.classList.add("dragover"); });
-for (const eventName of ["dragleave", "drop"]) dropzone.addEventListener(eventName, (event) => { event.preventDefault(); dropzone.classList.remove("dragover"); });
-dropzone.addEventListener("drop", (event) => chooseFile(event.dataTransfer.files?.[0]));
-byId("frameCount").addEventListener("input", updateSummary);
-byId("maxTokens").addEventListener("input", updateSummary);
-byId("languageSelect").addEventListener("change", updateSummary);
-byId("faceConfidence").addEventListener("input", updateSummary);
-byId("faceFidelity").addEventListener("input", updateSummary);
-byId("presetSelect").addEventListener("change", (event) => applyPreset(event.target.value));
-byId("resetStages").addEventListener("click", () => { byId("presetSelect").value = "caption"; applyPreset("caption"); showToast("已恢复描述基线配置"); });
-byId("runButton").addEventListener("click", submitJob);
-document.querySelectorAll(".flow-node[data-stage]").forEach((node) => {
-  node.addEventListener("click", () => {
-    const stage = byId(node.dataset.stage);
-    stage.checked = !stage.checked;
-    byId("presetSelect").value = "custom";
-    syncFlowNodes();
-    showToast(`${node.querySelector("small").textContent} 阶段已${stage.checked ? "启用" : "关闭"}`);
-  });
+
+byId("frameCount").addEventListener("input", () => {
+  updateSummary();
+  saveSettings();
 });
-for (const id of ["stageSr", "stageFace", "stageCaption"]) {
-  byId(id).addEventListener("change", () => {
+byId("maxTokens").addEventListener("input", () => {
+  updateSummary();
+  saveSettings();
+});
+byId("faceConfidence").addEventListener("input", () => {
+  updateSummary();
+  saveSettings();
+});
+byId("faceFidelity").addEventListener("input", () => {
+  updateSummary();
+  saveSettings();
+});
+byId("languageSelect").addEventListener("change", () => {
+  updateSummary();
+  saveSettings();
+});
+byId("faceDetector").addEventListener("change", saveSettings);
+byId("faceRestorer").addEventListener("change", saveSettings);
+byId("presetSelect").addEventListener("change", (event) => applyPreset(event.target.value));
+byId("resetStages").addEventListener("click", () => {
+  resetToDefaults();
+  showToast("已恢复默认配置（视频描述基线）", "success");
+});
+byId("runButton").addEventListener("click", submitJob);
+byId("connectionStatus").addEventListener("click", () => void checkApi());
+byId("retryConnection").addEventListener("click", () => void checkApi());
+byId("dismissBanner").addEventListener("click", () => byId("previewBanner").classList.add("hidden"));
+
+for (const node of document.querySelectorAll(".flow-node[data-stage]")) {
+  node.addEventListener("click", () => {
+    const control = byId(node.dataset.stage);
+    if (control.disabled) return;
+    control.checked = !control.checked;
     byId("presetSelect").value = "custom";
     syncFlowNodes();
+    saveSettings();
+    const label = node.querySelector("small").textContent;
+    showToast(`${label}已${control.checked ? "启用" : "关闭"}`);
   });
 }
+for (const [controlId] of STAGE_CONTROLS) {
+  byId(controlId).addEventListener("change", () => {
+    byId("presetSelect").value = "custom";
+    syncFlowNodes();
+    saveSettings();
+  });
+}
+
 byId("filePreview").parentElement.addEventListener("click", (event) => {
   if (event.target.closest(".remove-file")) return;
   const video = byId("filePreview");
@@ -845,12 +1534,35 @@ byId("filePreview").parentElement.addEventListener("click", (event) => {
   if (video.paused) video.play().catch(() => {});
   else video.pause();
 });
-byId("dismissBanner").addEventListener("click", () => byId("previewBanner").remove());
-byId("helpButton").addEventListener("click", () => showToast("本地视频实验台 · API 契约见 product-ui/contracts/api-v1.md"));
-byId("viewJobs").addEventListener("click", () => {
-  document.querySelector(".recent-heading").scrollIntoView({ behavior: "smooth", block: "start" });
+
+for (const chip of document.querySelectorAll("[data-job-filter]")) {
+  chip.addEventListener("click", () => {
+    state.filter = chip.dataset.jobFilter;
+    updateJobToolbar();
+    applyJobFilters();
+  });
+}
+let searchTimer = null;
+byId("jobSearch").addEventListener("input", (event) => {
+  const value = event.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.search = value;
+    applyJobFilters();
+  }, 120);
+});
+byId("clearJobFilter").addEventListener("click", () => {
+  state.filter = "all";
+  state.search = "";
+  byId("jobSearch").value = "";
+  updateJobToolbar();
+  applyJobFilters();
 });
 
+// 初始渲染
 updateSummary();
 syncFlowNodes();
+restoreSavedSettings();
+applyJobFilters();
+syncNavToScroll();
 checkApi();

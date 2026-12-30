@@ -34,6 +34,12 @@ def main() -> int:
                         help="zero-based first source frame to sample (inclusive)")
     parser.add_argument("--end-frame", type=int, default=None,
                         help="zero-based last source frame to sample (inclusive)")
+    parser.add_argument("--character-focus", action="store_true",
+                        help="enable FocusedAD-style character-focused captioning")
+    parser.add_argument("--prior-context", default=None,
+                        help="previous-clip caption used as text prior (character focus only)")
+    parser.add_argument("--prior-context-file", default=None,
+                        help="UTF-8 text file containing the previous-clip caption")
     args = parser.parse_args()
 
     input_path = Path(args.input).expanduser().resolve()
@@ -71,6 +77,13 @@ def main() -> int:
     if args.start_frame < 0 or (args.end_frame is not None and args.end_frame < args.start_frame):
         raise ValueError("start-frame must be non-negative and end-frame must be >= start-frame.")
     device = args.device or config["project"]["device"]
+    character_focus = bool(args.character_focus or caption_cfg.get("character_focus", False))
+    focus_options = caption_cfg.get("character_focus_options") or {}
+    prior_context = args.prior_context
+    if args.prior_context_file:
+        prior_context = Path(args.prior_context_file).expanduser().read_text(encoding="utf-8").strip()
+    if prior_context is not None:
+        prior_context = prior_context.strip() or None
 
     capture = cv2.VideoCapture(str(input_path))
     if not capture.isOpened():
@@ -137,10 +150,12 @@ def main() -> int:
         max_new_tokens=max_new_tokens,
         language=caption_cfg.get("language", "zh"),
         max_frames=max_frames,
+        character_focus=character_focus,
+        focus_options=focus_options,
     )
     model_load_seconds = perf_counter() - model_started
     inference_started = perf_counter()
-    caption = captioner.caption(frames, fps, timestamps=timestamps)
+    caption = captioner.caption(frames, fps, timestamps=timestamps, prior_context=prior_context)
     inference_seconds = perf_counter() - inference_started
 
     result = {
@@ -167,6 +182,9 @@ def main() -> int:
         "model_load_seconds": round(model_load_seconds, 4),
         "inference_seconds": round(inference_seconds, 4),
         "total_seconds": round(perf_counter() - run_started, 4),
+        "character_focus": character_focus,
+        "prior_context": prior_context,
+        "focus": captioner.last_focus_info,
         "caption": caption,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)

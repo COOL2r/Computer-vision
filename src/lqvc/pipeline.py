@@ -54,6 +54,8 @@ class LQVCPipeline:
                 max_new_tokens=cap.get("max_new_tokens", 64),
                 language=cap.get("language", "zh"),
                 max_frames=cap.get("max_frames", 16),
+                character_focus=bool(cap.get("character_focus", False)),
+                focus_options=cap.get("character_focus_options"),
             )
 
     @staticmethod

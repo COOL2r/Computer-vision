@@ -29,6 +29,15 @@ caption:                      # 阶段 3：视频描述
   max_new_tokens: 128
   max_frames: 16
   language: zh
+  # FocusedAD 式角色聚焦描述（RetinaFace 检测 + 角色聚类 + 动态指令模板），默认关闭
+  character_focus: false
+  character_focus_options:
+    conf_threshold: 0.7
+    iou_gate: 0.30
+    sim_gate: 0.86
+    max_characters: 4
+    mark_frames: true
+    append_crops: true
 
 degrade:                      # 退化模拟参数（与参考论文一致）
   hevc_qps: [0, 37, 47]

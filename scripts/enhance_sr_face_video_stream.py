@@ -97,6 +97,8 @@ def main() -> int:
         raise ValueError("caption-max-frames must be a positive integer.")
     if args.caption and caption_max_new_tokens < 1:
         raise ValueError("caption-max-new-tokens must be a positive integer.")
+    caption_character_focus = bool(caption_cfg.get("character_focus", False))
+    caption_focus_options = caption_cfg.get("character_focus_options") or {}
 
     device = args.device or config["project"]["device"]
     run_started_at = datetime.now(timezone.utc)
@@ -359,6 +361,8 @@ def main() -> int:
                 max_new_tokens=caption_max_new_tokens,
                 language=caption_cfg.get("language", "zh"),
                 max_frames=caption_max_frames,
+                character_focus=caption_character_focus,
+                focus_options=caption_focus_options,
             )
             caption_model_load_seconds = perf_counter() - caption_model_started
             caption_started = perf_counter()
@@ -428,6 +432,7 @@ def main() -> int:
         manifest["caption_model"] = caption_cfg.get("model_name") or "Qwen/Qwen2-VL-2B-Instruct"
         manifest["caption_frame_count"] = len(caption_frames)
         manifest["caption_max_new_tokens"] = caption_max_new_tokens
+        manifest["caption_character_focus"] = caption_character_focus
     if caption_error:
         manifest["error"] = caption_error
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
