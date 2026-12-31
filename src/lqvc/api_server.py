@@ -381,7 +381,7 @@ class JobManager:
         identity_detector = ROOT / "weights" / "identity" / "face_detection_yunet_2023mar.onnx"
         identity_recognizer = ROOT / "weights" / "identity" / "face_recognition_sface_2021dec.onnx"
         identity_ready = identity_detector.is_file() and identity_recognizer.is_file()
-        keyframe_preview_ready = identity_ready and sr_path.is_file() and face_path.is_file()
+        keyframe_preview_ready = identity_ready
         caption_ready = all(find_spec(name) is not None for name in ("transformers", "qwen_vl_utils"))
         return {
             "api_version": "1.0",
@@ -407,7 +407,7 @@ class JobManager:
                 },
                 "keyframe_preview": {
                     "available": keyframe_preview_ready,
-                    "methods": ["track_ranked_face_restoration"] if keyframe_preview_ready else [],
+                    "methods": ["track_ranked_keyframe_preview"] if keyframe_preview_ready else [],
                 },
             },
             "limits": {
@@ -692,7 +692,12 @@ class JobManager:
         input_path = str(job.get("processing_input_path", job["input_path"]))
         progress_interval = str(max(1, math.ceil((int(end) - int(start) + 1) / 50)))
 
-        if stages["super_resolution"] and stages["face_enhancement"]:
+        keyframe_enabled = bool(stages.get("keyframe_preview"))
+        if keyframe_enabled:
+            # The keyframe worker applies only the selected restoration stages to stills.
+            # Keep all enhancement off the full video interval.
+            steps = []
+        elif stages["super_resolution"] and stages["face_enhancement"]:
             command = [
                 python, str(script / "enhance_sr_face_video_stream.py"),
                 "--input", input_path, "--output", output_path,
@@ -783,6 +788,16 @@ class JobManager:
                 "--iou-threshold", str(tracking["iou_threshold"]),
                 "--max-gap-frames", str(max(tracking["max_gap_frames"], preview_interval * 3)),
             ]))
+            if stages.get("caption"):
+                steps.append(("关键帧视频描述", [
+                    python, str(script / "caption_video.py"),
+                    "--input", input_path,
+                    "--output", str(job["caption_path"]), "--config", config_path,
+                    "--device", device, "--max-frames", str(caption_config["max_frames"]),
+                    "--max-new-tokens", str(caption_config["max_new_tokens"]),
+                    "--frames-manifest", str(job["keyframe_preview_path"]),
+                    "--frames-directory", str(job["keyframe_preview_dir"]),
+                ]))
         return steps
 
     def _normalize_vfr_input(self, job: dict) -> Path:
@@ -1128,6 +1143,7 @@ class JobManager:
             "source_video_available": source_exists,
             "stages": dict(job["config"].get("stages", {})),
             "caption": caption_text,
+            "caption_input_mode": caption_payload.get("input_mode") if caption_payload else None,
             "caption_frame_count": (
                 caption_payload.get("caption_frame_count", caption_payload.get("sampled_frame_count"))
                 if caption_payload else None
@@ -1150,6 +1166,9 @@ class JobManager:
                 "available": keyframe_payload is not None,
                 "tracks_observed": (keyframe_payload or {}).get("tracks_observed", 0),
                 "selected_count": len(keyframes),
+                "frame_width": (keyframe_payload or {}).get("frame_width"),
+                "frame_height": (keyframe_payload or {}).get("frame_height"),
+                "restoration": (keyframe_payload or {}).get("restoration"),
                 "sample_every_frames": (keyframe_payload or {}).get("sample_every_frames"),
                 "keyframes": keyframes,
                 "note": (keyframe_payload or {}).get("note"),

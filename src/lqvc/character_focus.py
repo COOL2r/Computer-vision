@@ -198,7 +198,7 @@ def _best_query_quality(member) -> float:
 
 
 def build_instruction(info, timestamps, language="zh", prior_context=None,
-                      mark_frames=True, append_crops=True) -> str:
+                      mark_frames=True, append_crops=True, keyframes=False) -> str:
     """Dynamic instruction template (FocusedAD Eq. 7 analogue): base / single / multi."""
     zh = str(language).lower().startswith("zh")
     labels = [c["label"] for c in info["characters"]]
@@ -206,14 +206,28 @@ def build_instruction(info, timestamps, language="zh", prior_context=None,
     info["prompt_mode"] = "base" if count == 0 else ("single" if count == 1 else "multi")
     times = timestamps
     prior = (prior_context or "").strip()
+    zh_intro = (
+        f"以下图像是同一段视频中选出的代表关键帧，按时间顺序排列，时间戳（秒）为 {times}。"
+        if keyframes else
+        f"以下图像是同一段视频按时间顺序抽取的帧，时间戳（秒）为 {times}。"
+    )
+    en_intro = (
+        "The images are representative keyframes selected from one video in chronological order. "
+        if keyframes else
+        "The images are uniformly sampled frames from one video in chronological order. "
+    )
     if zh:
-        base = (
-            f"以下图像是同一段视频按时间顺序抽取的帧，时间戳（秒）为 {times}。"
+        request = (
+            "请概括关键时刻中可见的人物、场景和变化；不要推断关键帧之间未显示的动作，也不要补充无法确认的信息。"
+            if keyframes else
             "请用简洁自然的中文概括主要事件及其先后变化，不要逐张说明，也不要补充画面中无法确认的信息。"
         )
+        base = f"{zh_intro}{request}"
         if count == 0:
             return f"前文描述（同一视频上一片段）：{prior}\n{base}" if prior else base
-        parts = [f"以下图像是同一段视频按时间顺序抽取的帧，时间戳（秒）为 {times}。"]
+        parts = [zh_intro]
+        if keyframes:
+            parts.append("这些关键帧不连续；只描述画面可见内容，不推断帧间动作。")
         if mark_frames:
             parts.append(f"视频帧中用彩色框标出了检测到的主要人物，框旁的标签为 {'、'.join(labels)}。")
         if append_crops:
@@ -239,15 +253,18 @@ def build_instruction(info, timestamps, language="zh", prior_context=None,
                 f"{text}"
             )
         return text
-    base = (
-        "The images are uniformly sampled frames from one video in chronological order. "
-        f"Their timestamps in seconds are {times}. Describe the main events and their temporal "
-        f"order in concise {language}. Do not list the images separately."
+    request = (
+        f"Describe the visible people, scenes, and changes in concise {language}. "
+        "Do not list the images separately or infer actions between unseen moments."
+        if keyframes else
+        f"Describe the main events and their temporal order in concise {language}. Do not list the images separately."
     )
+    base = f"{en_intro}Their timestamps in seconds are {times}. {request}"
     if count == 0:
         return f"Previous description of the same video: {prior}\n{base}" if prior else base
-    parts = [f"The images are uniformly sampled frames from one video in chronological order. "
-             f"Their timestamps in seconds are {times}."]
+    parts = [f"{en_intro}Their timestamps in seconds are {times}."]
+    if keyframes:
+        parts.append("These keyframes are not continuous; describe only visible content and do not infer actions between them.")
     if mark_frames:
         parts.append(f"Main characters are marked with colored boxes labeled {', '.join(labels)}.")
     if append_crops:

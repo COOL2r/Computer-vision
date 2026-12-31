@@ -79,7 +79,18 @@ class VideoCaptioner:
             )
         return self._perception
 
-    def _baseline_instruction(self, sampled_times) -> str:
+    def _baseline_instruction(self, sampled_times, keyframes: bool = False) -> str:
+        if keyframes:
+            if self.language.lower().startswith("zh"):
+                return (
+                    f"以下图像是从同一段视频中选出的代表关键帧，按时间顺序排列，时间戳（秒）为 {sampled_times}。"
+                    "请概括关键时刻中可见的人物、场景和变化；不要推断关键帧之间未显示的动作，也不要补充无法确认的信息。"
+                )
+            return (
+                "The images are representative keyframes selected from one video in chronological order. "
+                f"Their timestamps in seconds are {sampled_times}. Describe the visible people, scenes, "
+                f"and changes in concise {self.language}. Do not infer actions between unseen moments."
+            )
         if self.language.lower().startswith("zh"):
             return (
                 f"以下图像是同一段视频按时间顺序抽取的帧，时间戳（秒）为 {sampled_times}。"
@@ -118,7 +129,7 @@ class VideoCaptioner:
             generated, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )[0].strip()
 
-    def _caption_focused(self, sampled, sampled_times, prior_context) -> str:
+    def _caption_focused(self, sampled, sampled_times, prior_context, keyframes=False) -> str:
         from .character_focus import build_instruction
 
         options = self.focus_options
@@ -138,6 +149,7 @@ class VideoCaptioner:
             prior_context=prior_context,
             mark_frames=mark_frames,
             append_crops=append_crops,
+            keyframes=keyframes,
         )
         info["instruction"] = instruction
         images = (annotated if mark_frames else sampled) + (crops if append_crops else [])
@@ -145,7 +157,7 @@ class VideoCaptioner:
         self.last_focus_info = info
         return caption
 
-    def caption(self, frames, fps, timestamps=None, prior_context=None) -> str:
+    def caption(self, frames, fps, timestamps=None, prior_context=None, keyframes=False) -> str:
         if len(frames) == 0:
             raise ValueError("Cannot caption a video with no frames.")
         if not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0:
@@ -182,5 +194,5 @@ class VideoCaptioner:
             )
 
         if self.character_focus:
-            return self._caption_focused(sampled, sampled_times, prior_context)
-        return self._generate(sampled, self._baseline_instruction(sampled_times))
+            return self._caption_focused(sampled, sampled_times, prior_context, keyframes=keyframes)
+        return self._generate(sampled, self._baseline_instruction(sampled_times, keyframes=keyframes))

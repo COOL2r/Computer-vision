@@ -165,6 +165,7 @@ def process(args: argparse.Namespace) -> dict:
     total_samples = (end_frame - args.start_frame) // args.sample_every_frames + 1
     progress_interval = max(1, math.ceil(total_samples / 50))
     candidates_by_track: dict[str, dict[str, list[tuple[float, dict]]]] = {}
+    faces_by_frame: dict[int, list[dict]] = {}
     samples_read = 0
     frame_index = args.start_frame
     started = perf_counter()
@@ -177,17 +178,22 @@ def process(args: argparse.Namespace) -> dict:
             if (frame_index - args.start_frame) % args.sample_every_frames == 0:
                 detections = extractor.extract(frame)
                 tracked = linker.update(frame_index, detections)
+                frame_faces = []
                 for detection, tracked_face in zip(detections, tracked):
+                    track_id = str(tracked_face["track_id"])
+                    bbox = [int(round(float(value))) for value in detection["bbox_xyxy"]]
+                    frame_faces.append({"track_id": track_id, "bbox_xyxy": bbox})
                     item = _candidate(frame, detection, frame_index, fps)
                     if item is None:
                         continue
-                    track_id = str(tracked_face["track_id"])
                     pool = candidates_by_track.setdefault(track_id, {"clear": [], "alternate": []})
                     pose = min(1.0, (item["pose_proxy"] or 0.0) / 0.35)
                     clear_rank = item["quality_proxy"] * (1.0 - 0.5 * pose)
                     alternate_rank = 0.65 * pose + 0.35 * item["quality_proxy"]
                     _remember(pool["clear"], clear_rank, item)
                     _remember(pool["alternate"], alternate_rank, item)
+                if frame_faces:
+                    faces_by_frame[frame_index] = frame_faces
                 samples_read += 1
                 if samples_read % progress_interval == 0 or samples_read >= total_samples:
                     print(
@@ -200,6 +206,7 @@ def process(args: argparse.Namespace) -> dict:
 
     selected = _select(candidates_by_track, args.max_keyframes)
     keyframes = []
+    restoration = {"super_resolution": False, "face_enhancement": False}
     total_work = max(1, samples_read + len(selected))
     print(f"progress {max(1, samples_read)}/{total_work}", flush=True)
     if selected:
@@ -207,33 +214,46 @@ def process(args: argparse.Namespace) -> dict:
         device = args.device or config["project"]["device"]
         sr_cfg = config["enhance"]["sr"]
         face_cfg = config["enhance"]["face"]
-        print("[phase] 正在加载关键帧复原模型", flush=True)
-        resolver = SuperResolver(
-            method=sr_cfg["method"],
-            scale=sr_cfg.get("scale", 2),
-            weights=sr_cfg.get("model_path"),
-            device=device,
-            tile=sr_cfg.get("tile", 400),
-            tile_pad=sr_cfg.get("tile_pad", 40),
-            fp16=sr_cfg.get("fp16"),
+        restoration = {
+            "super_resolution": bool(sr_cfg.get("enabled", False)),
+            "face_enhancement": bool(face_cfg.get("enabled", False)),
+        }
+        resolver = None
+        face = None
+        if restoration["super_resolution"]:
+            resolver = SuperResolver(
+                method=sr_cfg["method"],
+                scale=sr_cfg.get("scale", 2),
+                weights=sr_cfg.get("model_path"),
+                device=device,
+                tile=sr_cfg.get("tile", 400),
+                tile_pad=sr_cfg.get("tile_pad", 40),
+                fp16=sr_cfg.get("fp16"),
+            )
+        if restoration["face_enhancement"]:
+            face = FaceEnhancer(
+                method=face_cfg["method"],
+                weight=face_cfg.get("weight", 0.7),
+                det_model=face_cfg.get("det_model", "retinaface_resnet50"),
+                confidence_threshold=face_cfg.get("confidence_threshold", 0.65),
+                model_path=face_cfg.get("model_path", "weights/CodeFormer/codeformer.pth"),
+                face_size=face_cfg.get("face_size", 512),
+                min_face_size=face_cfg.get("min_face_size", 32),
+                device=device,
+                temporal_smooth=False,
+            )
+        print(
+            "[phase] 正在增强入选关键帧" if resolver is not None or face is not None
+            else "[phase] 正在保存入选关键帧预览",
+            flush=True,
         )
-        face = FaceEnhancer(
-            method=face_cfg["method"],
-            weight=face_cfg.get("weight", 0.7),
-            det_model=face_cfg.get("det_model", "retinaface_resnet50"),
-            confidence_threshold=face_cfg.get("confidence_threshold", 0.65),
-            model_path=face_cfg.get("model_path", "weights/CodeFormer/codeformer.pth"),
-            face_size=face_cfg.get("face_size", 512),
-            min_face_size=face_cfg.get("min_face_size", 32),
-            device=device,
-            temporal_smooth=False,
-        )
-        print("[phase] 正在增强入选关键帧", flush=True)
         for index, item in enumerate(selected, start=1):
             frame = cv2.imdecode(np.frombuffer(item.pop("jpeg"), dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 raise RuntimeError(f"Could not decode selected frame {item['frame_index']}")
-            restored = face.enhance_frame(resolver.enhance_frame(frame))
+            restored = resolver.enhance_frame(frame) if resolver is not None else frame
+            if face is not None:
+                restored = face.enhance_frame(restored)
             stem = f"{item['track_id']}_frame_{item['frame_index']:09d}"
             original_name = f"{stem}_original.jpg"
             enhanced_name = f"{stem}_enhanced.jpg"
@@ -241,6 +261,12 @@ def process(args: argparse.Namespace) -> dict:
             _write_image(output_dir / enhanced_name, restored)
             keyframes.append({
                 **item,
+                "frame_width": width,
+                "frame_height": height,
+                "frame_faces": faces_by_frame.get(
+                    int(item["frame_index"]),
+                    [{"track_id": item["track_id"], "bbox_xyxy": item["bbox_xyxy"]}],
+                ),
                 "original_file": original_name,
                 "enhanced_file": enhanced_name,
             })
@@ -250,6 +276,7 @@ def process(args: argparse.Namespace) -> dict:
         "mode": "anonymous_keyframe_preview",
         "input_file": source_path.name,
         "fps": fps,
+        "frame_count": frame_count,
         "frame_width": width,
         "frame_height": height,
         "start_frame": args.start_frame,
@@ -258,6 +285,7 @@ def process(args: argparse.Namespace) -> dict:
         "samples_scanned": samples_read,
         "tracks_observed": len(candidates_by_track),
         "selected_count": len(keyframes),
+        "restoration": restoration,
         "max_keyframes": args.max_keyframes,
         "elapsed_seconds": round(perf_counter() - started, 3),
         "keyframes": keyframes,

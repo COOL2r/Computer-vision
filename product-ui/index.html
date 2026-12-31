@@ -213,7 +213,7 @@
                 <label class="stage-row caption-row" for="stageCaption">
                   <span class="stage-number" aria-hidden="true">03</span>
                   <span class="stage-symbol caption-symbol" aria-hidden="true"><svg class="icon"><use href="#i-caption"></use></svg></span>
-                  <span class="stage-copy"><strong>视频描述</strong><small>Qwen2-VL 按时间顺序概括视频主要内容</small></span>
+                  <span class="stage-copy"><strong>视频描述</strong><small>关键帧开启时只描述代表帧；关闭时按时间顺序概括所选区间</small></span>
                   <span class="stage-status is-pending">检查中…</span>
                   <span class="switch-wrap"><input id="stageCaption" type="checkbox" role="switch" aria-label="视频描述"><i class="switch" aria-hidden="true"></i></span>
                 </label>
@@ -270,7 +270,7 @@
                 </div>
                 <div class="face-config-foot"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>每条匿名轨迹最多选两帧；角度提示由人脸关键点估算。关键帧预览展示静帧效果，不能单独代表整段视频的时序稳定性。</span></div>
               </section>
-              <div class="workflow-note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>默认只复原入选关键帧；关闭关键帧且没有其他阶段时，自动切换为整段画质增强（超分 + 人脸复原）。GPU 任务按队列串行处理。</span></div>
+              <div class="workflow-note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>启用关键帧时，画质复原与视频描述只作用于入选帧；关闭关键帧且没有其他阶段时，自动切换为整段画质增强（超分 + 人脸复原）。GPU 任务按队列串行处理。</span></div>
             </section>
           </div>
 
@@ -387,12 +387,28 @@
         <li><strong>选择视频</strong><span>拖入或从本机选择 MP4 / MOV / MKV / AVI 视频，建议 10–30 秒。</span></li>
         <li><strong>设定处理区间</strong><span>拖动时间轴两侧手柄选择起止位置；起止重合时仅处理该位置的一帧。</span></li>
         <li><strong>选择流程与参数</strong><span>勾选全局画质增强、人脸检测与复原、视频描述，并在右侧调整描述参数与语言。</span></li>
-        <li><strong>提交并查看结果</strong><span>任务在本机 GPU 队列中串行执行；完成后可对比预览、下载视频或单帧 PNG，并复制描述文本。</span></li>
+        <li><strong>提交并查看结果</strong><span>任务在本机 GPU 队列中串行执行；完成后可点击关键帧图片并排放大对比原图和增强图，也可下载视频或单帧 PNG、复制描述文本。</span></li>
       </ol>
       <div class="help-meta">
         <div><strong>隐私</strong><span>文件只发送到本机后端，不会上传到云端。</span></div>
         <div><strong>接口</strong><span>本地 API v1，契约见 product-ui/contracts/api-v1.md。</span></div>
       </div>
+    </div>
+  </dialog>
+
+  <dialog class="keyframe-compare-dialog" id="keyframeCompareDialog" aria-labelledby="keyframeCompareTitle">
+    <div class="keyframe-compare-inner">
+      <header class="keyframe-compare-head">
+        <div>
+          <span class="eyebrow">KEYFRAME COMPARISON</span>
+          <h2 id="keyframeCompareTitle">关键帧对比</h2>
+          <p id="keyframeCompareMeta"></p>
+        </div>
+        <button class="icon-ghost" id="keyframeCompareClose" type="button" aria-label="关闭图片对比" title="关闭">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="keyframe-compare-images" id="keyframeCompareImages"></div>
     </div>
   </dialog>
 

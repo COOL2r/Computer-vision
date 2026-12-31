@@ -10,6 +10,7 @@ const MAX_POLL_FAILURES = 5;
 const SETTINGS_STORAGE_KEY = "lqvc.product-ui.settings.v1";
 const TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY = "lqvc.product-ui.tracking-sample-default.v2";
 const KEYFRAME_DEFAULT_MIGRATION_KEY = "lqvc.product-ui.keyframe-default.v3";
+const KEYFRAME_ENHANCEMENT_DEFAULT_MIGRATION_KEY = "lqvc.product-ui.keyframe-enhancement-default.v1";
 const DEFAULT_VIDEO_TYPES = new Set(["mp4", "mov", "mkv", "avi"]);
 const MIME_VIDEO_TYPES = new Map([
   ["video/mp4", "mp4"],
@@ -30,7 +31,7 @@ const PRESETS = {
   caption: { super_resolution: false, face_enhancement: false, caption: true, identity_tracking: false, keyframe_preview: false },
   enhance: { super_resolution: true, face_enhancement: true, caption: false, identity_tracking: false, keyframe_preview: false },
   full: { super_resolution: true, face_enhancement: true, caption: true, identity_tracking: false, keyframe_preview: false },
-  keyframes: { super_resolution: false, face_enhancement: false, caption: false, identity_tracking: false, keyframe_preview: true },
+  keyframes: { super_resolution: true, face_enhancement: true, caption: false, identity_tracking: false, keyframe_preview: true },
 };
 
 const STATUS_LABELS = {
@@ -323,6 +324,7 @@ function loadSavedSettings() {
     if (!raw) {
       localStorage.setItem(TRACKING_SAMPLE_DEFAULT_MIGRATION_KEY, "done");
       localStorage.setItem(KEYFRAME_DEFAULT_MIGRATION_KEY, "done");
+      localStorage.setItem(KEYFRAME_ENHANCEMENT_DEFAULT_MIGRATION_KEY, "done");
       return null;
     }
     const saved = JSON.parse(raw);
@@ -339,6 +341,15 @@ function loadSavedSettings() {
       saved.stages = { ...PRESETS.keyframes };
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(saved));
       localStorage.setItem(KEYFRAME_DEFAULT_MIGRATION_KEY, "done");
+    }
+    if (localStorage.getItem(KEYFRAME_ENHANCEMENT_DEFAULT_MIGRATION_KEY) !== "done") {
+      if (saved.preset === "keyframes" && saved.stages?.keyframe_preview
+          && !saved.stages?.super_resolution && !saved.stages?.face_enhancement) {
+        saved.stages.super_resolution = true;
+        saved.stages.face_enhancement = true;
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      }
+      localStorage.setItem(KEYFRAME_ENHANCEMENT_DEFAULT_MIGRATION_KEY, "done");
     }
     return saved;
   } catch {
@@ -989,7 +1000,7 @@ async function loadJobResult(jobId) {
   if (state.expandedJobs.has(jobId)) refreshJobResult(jobId);
 }
 
-function createCaptionBlock(caption) {
+function createCaptionBlock(caption, result) {
   const section = document.createElement("section");
   section.className = "job-caption";
   const header = document.createElement("header");
@@ -1016,9 +1027,16 @@ function createCaptionBlock(caption) {
     }, 1800);
   });
   header.append(label, copy);
+  const source = document.createElement("small");
+  source.className = "job-caption-source";
+  if (result.caption_input_mode === "keyframes") {
+    source.textContent = `基于 ${Number(result.caption_frame_count) || 0} 张代表关键帧按时间顺序描述`;
+  } else {
+    source.textContent = "基于所选视频区间抽取的画面描述";
+  }
   const text = document.createElement("p");
   text.textContent = caption;
-  section.append(header, text);
+  section.append(header, source, text);
   return section;
 }
 
@@ -1109,9 +1127,132 @@ function createIdentityResult(result) {
   return section;
 }
 
+function displayTrackNumber(trackId) {
+  const match = String(trackId || "").match(/(\d+)$/);
+  return match ? String(Number(match[1])) : String(trackId || "?");
+}
+
+function createFaceMarkerOverlay(item) {
+  const frameWidth = Number(item.frame_width);
+  const frameHeight = Number(item.frame_height);
+  if (!Number.isFinite(frameWidth) || frameWidth <= 0 || !Number.isFinite(frameHeight) || frameHeight <= 0) {
+    return null;
+  }
+
+  const faces = Array.isArray(item.frame_faces) && item.frame_faces.length
+    ? item.frame_faces
+    : (Array.isArray(item.bbox_xyxy)
+      ? [{ track_id: item.track_id, bbox_xyxy: item.bbox_xyxy }]
+      : []);
+  if (!faces.length) return null;
+
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.classList.add("keyframe-face-overlay");
+  svg.setAttribute("viewBox", `0 0 ${frameWidth} ${frameHeight}`);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  svg.setAttribute("aria-hidden", "true");
+
+  const colors = ["#9fe8ca", "#f5c879", "#91c9fa", "#ed9be1", "#f28e7e", "#b8a2ff"];
+  const fontSize = Math.max(10, Math.min(30, frameHeight * 0.04));
+  const labelHeight = fontSize * 1.25;
+  const padding = fontSize * 0.3;
+  const strokeWidth = Math.max(1, Math.min(4, frameHeight * 0.0035));
+
+  faces.forEach((face, index) => {
+    const coords = Array.isArray(face.bbox_xyxy) ? face.bbox_xyxy.map(Number) : [];
+    if (coords.length < 4 || !coords.slice(0, 4).every(Number.isFinite)) return;
+    const x1 = Math.max(0, Math.min(frameWidth, coords[0]));
+    const y1 = Math.max(0, Math.min(frameHeight, coords[1]));
+    const x2 = Math.max(0, Math.min(frameWidth, coords[2]));
+    const y2 = Math.max(0, Math.min(frameHeight, coords[3]));
+    if (x2 <= x1 || y2 <= y1) return;
+
+    const trackId = face.track_id || item.track_id;
+    const numberMatch = String(trackId || "").match(/(\d+)$/);
+    const number = displayTrackNumber(trackId);
+    const colorIndex = numberMatch ? Math.max(0, Number(numberMatch[1]) - 1) : index;
+    const color = colors[colorIndex % colors.length];
+    const label = `人物 ${number}`;
+    const labelWidth = label.length * fontSize * 0.62 + padding * 2;
+    const labelY = y1 >= labelHeight ? y1 - labelHeight : y1;
+
+    const box = document.createElementNS(svgNs, "rect");
+    box.setAttribute("x", String(x1));
+    box.setAttribute("y", String(y1));
+    box.setAttribute("width", String(x2 - x1));
+    box.setAttribute("height", String(y2 - y1));
+    box.setAttribute("fill", "none");
+    box.setAttribute("stroke", color);
+    box.setAttribute("stroke-width", String(strokeWidth));
+    svg.append(box);
+
+    const labelBackground = document.createElementNS(svgNs, "rect");
+    labelBackground.setAttribute("x", String(x1));
+    labelBackground.setAttribute("y", String(labelY));
+    labelBackground.setAttribute("width", String(labelWidth));
+    labelBackground.setAttribute("height", String(labelHeight));
+    labelBackground.setAttribute("rx", String(fontSize * 0.12));
+    labelBackground.setAttribute("fill", color);
+    svg.append(labelBackground);
+
+    const labelText = document.createElementNS(svgNs, "text");
+    labelText.setAttribute("x", String(x1 + padding));
+    labelText.setAttribute("y", String(labelY + fontSize));
+    labelText.setAttribute("font-size", String(fontSize));
+    labelText.setAttribute("font-family", "sans-serif");
+    labelText.setAttribute("font-weight", "500");
+    labelText.setAttribute("fill", "#101010");
+    labelText.textContent = label;
+    svg.append(labelText);
+  });
+
+  return svg;
+}
+
+function refreshKeyframeFaceMarkers(item) {
+  for (const stage of item._faceMarkerStages || []) {
+    stage.querySelector(".keyframe-face-overlay")?.remove();
+    const overlay = createFaceMarkerOverlay(item);
+    if (overlay) stage.append(overlay);
+  }
+}
+
+function createKeyframeImage(item, url, alt, expanded = false) {
+  const stage = document.createElement("span");
+  stage.className = expanded
+    ? "keyframe-image-stage keyframe-compare-image-stage"
+    : "keyframe-image-stage";
+  if (!Array.isArray(item._faceMarkerStages)) item._faceMarkerStages = [];
+  item._faceMarkerStages.push(stage);
+  const image = document.createElement("img");
+  image.alt = alt;
+  image.loading = expanded ? "eager" : "lazy";
+  image.addEventListener("load", () => {
+    if (url !== item.original_url || (Number(item.frame_width) > 0 && Number(item.frame_height) > 0)) return;
+    item.frame_width = image.naturalWidth;
+    item.frame_height = image.naturalHeight;
+    refreshKeyframeFaceMarkers(item);
+  });
+  image.src = url;
+  stage.append(image);
+  const overlay = createFaceMarkerOverlay(item);
+  if (overlay) stage.append(overlay);
+  return stage;
+}
+
 function createKeyframeResult(result) {
   const preview = result.keyframe_preview;
   if (!preview?.available) return null;
+  const restoration = preview.restoration || (
+    result.stages?.super_resolution || result.stages?.face_enhancement
+      ? result.stages
+      : { super_resolution: true, face_enhancement: true }
+  );
+  const hasRestoration = Boolean(restoration.super_resolution || restoration.face_enhancement);
+  const restoredLabel = restoration.super_resolution && restoration.face_enhancement
+    ? "增强后"
+    : (restoration.super_resolution ? "超分后" : "人脸复原后");
   const section = document.createElement("section");
   section.className = "keyframe-result";
   section.setAttribute("aria-label", "关键帧预览结果");
@@ -1121,7 +1262,12 @@ function createKeyframeResult(result) {
   stats.textContent = `从 ${Number(preview.tracks_observed) || 0} 条匿名轨迹中选出 ${Number(preview.selected_count) || 0} 张代表帧`;
   const note = document.createElement("small");
   note.textContent = preview.note || "角度提示为关键点估算；这些静帧用于快速对比复原效果。";
-  section.append(title, stats, note);
+  const zoomHint = document.createElement("small");
+  zoomHint.className = "keyframe-zoom-hint";
+  zoomHint.textContent = hasRestoration
+    ? "彩框标出本帧人物编号；点击图片可放大对比原图与处理结果"
+    : "彩框标出本帧人物编号；点击图片可放大查看入选关键帧";
+  section.append(title, stats, note, zoomHint);
   if (!preview.keyframes?.length) {
     const empty = document.createElement("p");
     empty.className = "keyframe-empty";
@@ -1132,29 +1278,43 @@ function createKeyframeResult(result) {
   const grid = document.createElement("div");
   grid.className = "keyframe-grid";
   for (const item of preview.keyframes) {
+    const markedItem = {
+      ...item,
+      frame_width: item.frame_width || preview.frame_width,
+      frame_height: item.frame_height || preview.frame_height,
+      has_restoration: hasRestoration,
+      restored_label: restoredLabel,
+    };
     const card = document.createElement("article");
     card.className = "keyframe-card";
     const heading = document.createElement("header");
     const identity = document.createElement("strong");
-    identity.textContent = `人物 ${item.track_id}`;
+    identity.textContent = `人物 ${displayTrackNumber(item.track_id)}`;
     const reason = document.createElement("span");
     reason.textContent = item.selected_for || "代表帧";
     heading.append(identity, reason);
     const metadata = document.createElement("p");
-    const time = Number(item.timestamp_sec);
-    metadata.textContent = `${Number.isFinite(time) ? formatTime(time) : "时间未知"} · ${item.pose_hint || "角度未知"} · 清晰度参考 ${Number(item.sharpness_reference || 0).toFixed(1)}`;
+    const time = Number(markedItem.timestamp_sec);
+    metadata.textContent = `${Number.isFinite(time) ? formatTime(time) : "时间未知"} · ${markedItem.pose_hint || "角度未知"} · 清晰度参考 ${Number(markedItem.sharpness_reference || 0).toFixed(1)}`;
     const images = document.createElement("div");
     images.className = "keyframe-images";
-    for (const [url, label] of [[item.original_url, "原图"], [item.enhanced_url, "增强后"]]) {
+    const imageEntries = hasRestoration
+      ? [[markedItem.original_url, "原图"], [markedItem.enhanced_url, restoredLabel]]
+      : [[markedItem.original_url, "入选关键帧"]];
+    for (const [url, label] of imageEntries) {
       if (!url) continue;
       const figure = document.createElement("figure");
-      const image = document.createElement("img");
-      image.src = url;
-      image.alt = `人物 ${item.track_id} ${label}`;
-      image.loading = "lazy";
+      const zoomButton = document.createElement("button");
+      zoomButton.className = "keyframe-image-zoom";
+      zoomButton.type = "button";
+      zoomButton.setAttribute("aria-label", hasRestoration
+        ? `放大对比人物 ${displayTrackNumber(item.track_id)} 的原图与处理结果`
+        : `放大查看人物 ${displayTrackNumber(item.track_id)} 的入选关键帧`);
+      zoomButton.addEventListener("click", () => openKeyframeComparison(markedItem));
       const caption = document.createElement("figcaption");
       caption.textContent = label;
-      figure.append(image, caption);
+      zoomButton.append(createKeyframeImage(markedItem, url, `人物 ${displayTrackNumber(item.track_id)} ${label}`));
+      figure.append(zoomButton, caption);
       images.append(figure);
     }
     card.append(heading, metadata, images);
@@ -1162,6 +1322,35 @@ function createKeyframeResult(result) {
   }
   section.append(grid);
   return section;
+}
+
+function openKeyframeComparison(item) {
+  const dialog = byId("keyframeCompareDialog");
+  const title = byId("keyframeCompareTitle");
+  const metadata = byId("keyframeCompareMeta");
+  const images = byId("keyframeCompareImages");
+  const time = Number(item.timestamp_sec);
+  title.textContent = `人物 ${displayTrackNumber(item.track_id)} · ${item.has_restoration === false ? "关键帧查看" : "关键帧对比"}`;
+  metadata.textContent = `${Number.isFinite(time) ? formatTime(time) : "时间未知"} · ${item.pose_hint || "角度未知"}`;
+  images.replaceChildren();
+
+  const imageEntries = item.has_restoration === false
+    ? [[item.original_url, "入选关键帧"]]
+    : [[item.original_url, "原图"], [item.enhanced_url, item.restored_label || "增强后"]];
+  for (const [url, label] of imageEntries) {
+    if (!url) continue;
+    const figure = document.createElement("figure");
+    const caption = document.createElement("figcaption");
+    caption.textContent = label;
+    figure.append(createKeyframeImage(item, url, `人物 ${displayTrackNumber(item.track_id)} ${label}`, true), caption);
+    images.append(figure);
+  }
+
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
 }
 
 function refreshJobResult(jobId) {
@@ -1207,7 +1396,7 @@ function refreshJobResult(jobId) {
   const content = document.createDocumentFragment();
   const comparison = createJobComparison(result, jobId);
   if (comparison) content.append(comparison);
-  if (result.caption) content.append(createCaptionBlock(result.caption));
+  if (result.caption) content.append(createCaptionBlock(result.caption, result));
   const identityBlock = createIdentityResult(result);
   if (identityBlock) content.append(identityBlock);
   const keyframeBlock = createKeyframeResult(result);
@@ -1493,6 +1682,17 @@ byId("helpClose").addEventListener("click", () => {
 });
 helpDialog.addEventListener("click", (event) => {
   if (event.target === helpDialog && typeof helpDialog.close === "function") helpDialog.close();
+});
+
+const keyframeCompareDialog = byId("keyframeCompareDialog");
+byId("keyframeCompareClose").addEventListener("click", () => {
+  if (typeof keyframeCompareDialog.close === "function") keyframeCompareDialog.close();
+  else keyframeCompareDialog.removeAttribute("open");
+});
+keyframeCompareDialog.addEventListener("click", (event) => {
+  if (event.target === keyframeCompareDialog && typeof keyframeCompareDialog.close === "function") {
+    keyframeCompareDialog.close();
+  }
 });
 
 // 跟随鼠标的暖色光斑：仅精确指针设备生效，写入页面坐标
